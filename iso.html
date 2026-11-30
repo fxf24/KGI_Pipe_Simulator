@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>아이소 도면</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e9ecef; color: #111; font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  .toolbar { position: sticky; top: 0; z-index: 1; background: #fff; border-bottom: 1px solid #ccc; padding: 10px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+  .toolbar button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 0; background: #0b5cad; color: #fff; font-weight: 600; cursor: pointer; }
+  .toolbar button.sec { background: #fff; color: #0b5cad; border: 1px solid #ccc; font-weight: 500; }
+  .toolbar a { color: #0b5cad; }
+  .toolbar .hint { color: #555; }
+  #sheet { display: block; width: min(100% - 16px, 1400px); height: auto; margin: 12px auto; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  #err { color: #c0392b; padding: 16px; }
+  #err:empty { display: none; }
+  @page { size: A3 landscape; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .toolbar, #err { display: none; }
+    #sheet { width: 420mm; height: 297mm; margin: 0; box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button onclick="print()">🖨 PDF로 저장 / 인쇄</button>
+  <button class="sec" id="b-svg">⬇ SVG 내려받기</button>
+  <a id="b-edit">✏️ 편집</a>
+  <a href="index.html">← 모델 목록</a>
+  <span class="hint">인쇄 창에서 "PDF로 저장", 용지 A3 가로, 배율 100%(기본값)를 고르세요.</span>
+</div>
+<div id="err"></div>
+<svg id="sheet" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 297"></svg>
+<script type="module">
+import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway } from './pipe-model.js';
+import { loadLine } from './pipe-store.js';
+
+const $ = id => document.getElementById(id);
+const id = new URLSearchParams(location.search).get('line') || 'PA-00011';
+$('b-edit').href = `editor.html?line=${encodeURIComponent(id)}`;
+
+try {
+  const { model: m, edited } = await loadLine(id);
+  draw(m, edited);
+} catch (e) { $('err').textContent = '도면을 만들지 못했습니다: ' + (e.message || e); console.error(e); }
+
+function draw(m, edited) {
+  const svg = $('sheet'), out = [];
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const f = v => (Math.round(v * 100) / 100).toString();
+  const fmt = v => Math.round(v).toLocaleString('en-US');
+  const FONT = 'font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"';
+  document.title = `${m.name} 아이소 도면`;
+
+  // ---- sheet layout (mm) ----
+  const AREA = { x: 16, y: 16, w: 282, h: 265 };   // drawing area
+  const COLX = 306, COLW = 98;                        // right column
+  out.push(`<rect x="8" y="8" width="404" height="281" fill="none" stroke="#000" stroke-width="0.5"/>`);
+  out.push(`<line x1="${COLX - 4}" y1="8" x2="${COLX - 4}" y2="289" stroke="#000" stroke-width="0.35"/>`);
+
+  // ---- isometric projection: E up-right, N up-left, EL up (like the received drawings) ----
+  const C30 = Math.cos(Math.PI / 6), S30 = 0.5;
+  const iso = p => [(p[0] - p[1]) * C30, -(p[0] + p[1]) * S30 - p[2]];
+  const pts = m.nodes.map(n => iso(n.p));
+  const minX = Math.min(...pts.map(p => p[0])), maxX = Math.max(...pts.map(p => p[0]));
+  const minY = Math.min(...pts.map(p => p[1])), maxY = Math.max(...pts.map(p => p[1]));
+  const PAD = 18, s = Math.min((AREA.w - 2 * PAD) / Math.max(maxX - minX, 1), (AREA.h - 2 * PAD) / Math.max(maxY - minY, 1));
+  const ox = AREA.x + AREA.w / 2 - (minX + maxX) / 2 * s, oy = AREA.y + AREA.h / 2 - (minY + maxY) / 2 * s;
+  const P = p => { const q = iso(p); return [ox + q[0] * s, oy + q[1] * s]; };
+  const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]], len2 = a => Math.hypot(a[0], a[1]);
+  const unit2 = a => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };
+  const along = (c, u, k) => [c[0] + u[0] * k, c[1] + u[1] * k];
+  // normal on the "upper" (or right, for vertical lines) side
+  const sideN = u => { let n = [-u[1], u[0]]; if (n[1] > 0.05 || (Math.abs(n[1]) <= 0.05 && n[0] < 0)) n = [-n[0], -n[1]]; return n; };
+  const angleOf = u => { let a = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (a > 90) a -= 180; if (a <= -90) a += 180; return a; };
+
+  // ---- text placement with simple collision avoidance ----
+  const boxes = [];
+  const textBox = (x, y, txt, size, rot) => {
+    const w = txt.length * size * 0.58 + 0.6, h = size * 1.15, r = rot * Math.PI / 180;
+    const cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
+    const bw = w * cs + h * sn, bh = w * sn + h * cs;
+    return [x - bw / 2, y - bh / 2, x + bw / 2, y + bh / 2];
+  };
+  const hits = b => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  // tries the candidate centers in order, returns the first free one (or the first)
+  const placeText = (cands, txt, size, rot, attrs = '') => {
+    let pick = cands[0], bx = textBox(...pick, txt, size, rot);
+    for (const c of cands) { const b = textBox(...c, txt, size, rot); if (!hits(b) && inArea(b)) { pick = c; bx = b; break; } }
+    boxes.push(bx);
+    out.push(`<text x="${f(pick[0])}" y="${f(pick[1])}" font-size="${size}" text-anchor="middle" dominant-baseline="central" ${FONT} transform="rotate(${f(rot)} ${f(pick[0])} ${f(pick[1])})" ${attrs}>${esc(txt)}</text>`);
+    return pick;
+  };
+  const inArea = b => b[0] >= AREA.x && b[2] <= AREA.x + AREA.w && b[1] >= AREA.y && b[3] <= AREA.y + AREA.h;
+
+  // ---- pipes ----
+  const sw = size => (SIZES[size].od >= 160 ? 0.9 : SIZES[size].od >= 55 ? 0.6 : 0.4);
+  for (const sg of m.segments) {
+    const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p);
+    out.push(`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="#000" stroke-width="${sw(sg.size)}" stroke-linecap="round"/>`);
+  }
+  for (const n of m.nodes) if (segsAt(m, n.id).length >= 3) { const c = P(n.p); out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="0.9" fill="#000"/>`); }
+
+  // ---- part symbols ----
+  for (const p of m.parts) {
+    if (p.seg) {
+      const sg = seg(m, p.seg); if (!sg) continue;
+      const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p), u = unit2(sub2(b, a)), n = [-u[1], u[0]];
+      let c = P(pointOnSeg(m, sg, p.at));
+      if (p.type === 'valve') {
+        const t = (k1, k2) => along(along(c, u, k1), n, k2);
+        const tri = (sg2) => [c, t(1.8 * sg2, 1.3), t(1.8 * sg2, -1.3)].map(q => q.map(f).join(',')).join(' ');
+        out.push(`<polygon points="${tri(-1)}" fill="#fff" stroke="#000" stroke-width="0.3"/><polygon points="${tri(1)}" fill="#fff" stroke="#000" stroke-width="0.3"/>`);
+        const st = along(c, sideN(u), 2.2); out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(st[0])}" y2="${f(st[1])}" stroke="#000" stroke-width="0.25"/>`);
+        const w1 = along(st, u, -1), w2 = along(st, u, 1); out.push(`<line x1="${f(w1[0])}" y1="${f(w1[1])}" x2="${f(w2[0])}" y2="${f(w2[1])}" stroke="#000" stroke-width="0.35"/>`);
+        boxes.push([c[0] - 2.2, c[1] - 2.2, c[0] + 2.2, c[1] + 2.2]);
+      } else if (p.type === 'flange') {
+        const v = m.parts.find(q => q.type === 'valve' && q.seg === p.seg && Math.abs(q.at - p.at) < SIZES[sg.size].vl);
+        if (v) { const vc = P(pointOnSeg(m, sg, v.at)), d = len2(sub2(c, vc)); if (d < 2.1) c = along(vc, p.at < v.at ? [-u[0], -u[1]] : u, 2.1); }
+        const q1 = along(c, n, 1.5), q2 = along(c, n, -1.5);
+        out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.45"/>`);
+      } else if (p.type === 'support') {
+        out.push(`<polygon points="${f(c[0])},${f(c[1] + 0.7)} ${f(c[0] - 1.3)},${f(c[1] + 2.9)} ${f(c[0] + 1.3)},${f(c[1] + 2.9)}" fill="#000"/>`);
+        boxes.push([c[0] - 1.4, c[1] + 0.6, c[0] + 1.4, c[1] + 3]);
+      }
+    } else if (p.node) {
+      const ss = segsAt(m, p.node); if (!ss.length) continue;
+      const c = P(node(m, p.node).p), o = P(node(m, other(ss[0], p.node)).p), u = unit2(sub2(c, o)), n = [-u[1], u[0]];
+      const ln = (cc, k, w) => { const q1 = along(cc, n, k), q2 = along(cc, n, -k); out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="${w}"/>`); };
+      if (p.type === 'cap') { const cc = along(c, u, 0.3); out.push(`<path d="M ${f(along(cc, n, 1.1)[0])} ${f(along(cc, n, 1.1)[1])} A 1.1 1.1 0 0 1 ${f(along(cc, n, -1.1)[0])} ${f(along(cc, n, -1.1)[1])}" fill="none" stroke="#000" stroke-width="0.4" transform="rotate(0)"/>`); ln(c, 1.1, 0.4); }
+      else if (p.type === 'blind') { ln(c, 1.5, 0.45); ln(along(c, u, 0.8), 1.5, 0.8); }
+    }
+  }
+
+  // ---- dimensions: chains between segment ends, valves and supports ----
+  for (const sg of m.segments) {
+    const L = segLen(m, sg), paper = len2(sub2(P(node(m, sg.b).p), P(node(m, sg.a).p)));
+    // supports always split the dimension chain; valves only on pipes long enough on paper to hold the extra numbers
+    const stops = [0, L, ...m.parts.filter(p => p.seg === sg.id && (p.type === 'support' || (p.type === 'valve' && paper >= 30))).map(p => p.at)]
+      .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1);
+    for (let i = 0; i + 1 < stops.length; i++) {
+      const t0 = stops[i], t1 = stops[i + 1], a = P(pointOnSeg(m, sg, t0)), b = P(pointOnSeg(m, sg, t1));
+      const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = fmt(t1 - t0), rot = angleOf(u);
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      if (plen >= 5) {
+        const d = 3.2, a2 = along(a, n, d), b2 = along(b, n, d);
+        out.push(`<g stroke="#000" stroke-width="0.15" fill="none"><line x1="${f(along(a, n, 0.8)[0])}" y1="${f(along(a, n, 0.8)[1])}" x2="${f(along(a, n, d + 0.8)[0])}" y2="${f(along(a, n, d + 0.8)[1])}"/>` +
+          `<line x1="${f(along(b, n, 0.8)[0])}" y1="${f(along(b, n, 0.8)[1])}" x2="${f(along(b, n, d + 0.8)[0])}" y2="${f(along(b, n, d + 0.8)[1])}"/>` +
+          `<line x1="${f(a2[0])}" y1="${f(a2[1])}" x2="${f(b2[0])}" y2="${f(b2[1])}"/>` +
+          [a2, b2].map(q => { const k1 = along(along(q, u, -0.6), n, -0.6), k2 = along(along(q, u, 0.6), n, 0.6); return `<line x1="${f(k1[0])}" y1="${f(k1[1])}" x2="${f(k2[0])}" y2="${f(k2[1])}" stroke-width="0.3"/>`; }).join('') + '</g>');
+        placeText([along(mid, n, d + 1.6), along(mid, n, d + 4), along(mid, n, -2.2)], txt, 2.2, rot);
+      } else {
+        placeText([along(mid, n, 2), along(mid, n, -2), along(mid, n, 4.5), along(mid, n, -4.5)], txt, 1.9, rot);
+      }
+    }
+  }
+
+  // ---- elevations, branch notes, start coordinates ----
+  // EL at the start, at pipe ends and where the run changes height (not repeated at every tee)
+  const elNodes = new Set([m.nodes[0] && m.nodes[0].id]);
+  for (const sg of m.segments) if (Math.abs(segDir(m, sg)[2]) > 0.01)
+    for (const x of [sg.a, sg.b]) if (segsAt(m, x).length <= 2) elNodes.add(x);
+  for (const n of m.nodes) if (segsAt(m, n.id).length === 1) elNodes.add(n.id);
+  for (const nid of elNodes) {
+    const n = node(m, nid); if (!n) continue;
+    const c = P(n.p), txt = `EL+${fmt(n.p[2])}`;
+    placeText([[c[0] + 9, c[1] + 2.2], [c[0] - 9, c[1] + 2.2], [c[0] + 9, c[1] - 2.2], [c[0] - 9, c[1] - 2.2], [c[0] + 9, c[1] + 5]], txt, 2, 0, 'fill="#333"');
+  }
+  for (const sg of m.segments) if (sg.note) {
+    const ends = [sg.a, sg.b].filter(x => segsAt(m, x).length === 1);
+    const c = P(node(m, ends[0] || sg.b).p);
+    placeText([[c[0], c[1] - 3], [c[0], c[1] - 6.5], [c[0] - 12, c[1] - 3], [c[0] + 12, c[1] - 3], [c[0] - 12, c[1] - 6.5]], sg.note.replace('→', 'TO'), 2.2, 0, 'font-weight="600"');
+  }
+  if (m.nodes.length) {
+    const n0 = m.nodes[0], c = P(n0.p);
+    placeText([[c[0] - 14, c[1] - 3], [c[0] - 14, c[1] + 3], [c[0] + 14, c[1] - 6]], `시작 E${fmt(n0.p[0])} N${fmt(n0.p[1])}`, 2, 0, 'fill="#333"');
+  }
+
+  // ---- north arrow ----
+  {
+    const c = [AREA.x + 14, AREA.y + 16], nU = unit2([-C30, -S30]), eU = unit2([C30, -S30]);
+    const tip = along(c, nU, 10), et = along(c, eU, 7);
+    out.push(`<g stroke="#000" stroke-width="0.35"><line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(tip[0])}" y2="${f(tip[1])}"/><line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(et[0])}" y2="${f(et[1])}" stroke-dasharray="1 0.8"/></g>`);
+    out.push(`<polygon points="${[tip, along(along(tip, nU, -2.4), [nU[1], -nU[0]], 1), along(along(tip, nU, -2.4), [nU[1], -nU[0]], -1)].map(q => q.map(f).join(',')).join(' ')}" fill="#000"/>`);
+    out.push(`<text x="${f(along(tip, nU, 2.2)[0])}" y="${f(along(tip, nU, 2.2)[1])}" font-size="3" font-weight="700" text-anchor="middle" dominant-baseline="central" ${FONT}>N</text>`);
+    out.push(`<text x="${f(along(et, eU, 2)[0])}" y="${f(along(et, eU, 2)[1])}" font-size="2.4" text-anchor="middle" dominant-baseline="central" ${FONT}>E</text>`);
+  }
+
+  // ---- right column: BOM, symbols, warnings, title block ----
+  let y = 16;
+  const T = (x, yy, txt, size = 2.6, extra = '') => out.push(`<text x="${f(x)}" y="${f(yy)}" font-size="${size}" ${FONT} ${extra}>${esc(txt)}</text>`);
+  T(COLX, y, '자재표 (BOM)', 3.4, 'font-weight="700"'); y += 3;
+  const b = bom(m), rows = [];
+  for (const [k, v] of Object.entries(b.pipe)) rows.push(['파이프', `${k}"`, `${(v / 1000).toFixed(2)} m`]);
+  for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${a}°${['45', '90'].includes(a) ? ' LR' : ' (비규격)'}`, `${sz}"`, `${v} EA`]); }
+  for (const [k, v] of Object.entries(b.tees)) rows.push(['티', `${k}"`, `${v} EA`]);
+  for (const t of ['valve', 'flange', 'blind', 'cap']) for (const [k, v] of Object.entries(b[t])) rows.push([PART_NAMES[t], `${k}"`, `${v} EA`]);
+  if (b.support) rows.push(['서포트', '-', `${b.support} EA`]);
+  const RH = 4.4, cx = [COLX, COLX + 50, COLX + 72];
+  out.push(`<rect x="${COLX - 1}" y="${y}" width="${COLW}" height="${RH * (rows.length + 1)}" fill="none" stroke="#000" stroke-width="0.25"/>`);
+  T(cx[0], y + 3.1, '품목', 2.4, 'font-weight="700"'); T(cx[1], y + 3.1, '규격', 2.4, 'font-weight="700"'); T(cx[2], y + 3.1, '수량', 2.4, 'font-weight="700"');
+  rows.forEach((r, i) => {
+    const yy = y + RH * (i + 1);
+    out.push(`<line x1="${COLX - 1}" y1="${f(yy)}" x2="${COLX - 1 + COLW}" y2="${f(yy)}" stroke="#000" stroke-width="0.15"/>`);
+    T(cx[0], yy + 3.1, r[0], 2.4); T(cx[1], yy + 3.1, r[1], 2.4); T(cx[2], yy + 3.1, r[2], 2.4);
+  });
+  y += RH * (rows.length + 1) + 3;
+  if (m.bomPipeM) { T(COLX, y + 2, `참고: 원본 도면 BOM 메인 파이프 ${m.bomPipeM} m`, 2.3, 'fill="#333"'); y += 5; }
+  y += 2;
+  T(COLX, y, '기호', 3, 'font-weight="700"'); y += 5;
+  const sym = (label, svgFrag) => { out.push(`<g transform="translate(${COLX + 3} ${y - 1})">${svgFrag}</g>`); T(COLX + 9, y, label, 2.4); y += 5; };
+  sym('밸브', `<polygon points="0,0 -1.8,1.3 -1.8,-1.3" fill="#fff" stroke="#000" stroke-width="0.3"/><polygon points="0,0 1.8,1.3 1.8,-1.3" fill="#fff" stroke="#000" stroke-width="0.3"/><line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/>`);
+  sym('플랜지', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/>`);
+  sym('블라인드 플랜지 / 캡 (배관 끝)', `<line x1="-3.5" y1="0" x2="0" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/><line x1="0.8" y1="-1.5" x2="0.8" y2="1.5" stroke="#000" stroke-width="0.8"/>`);
+  sym('서포트', `<line x1="-3.5" y1="-0.7" x2="3.5" y2="-0.7" stroke="#000" stroke-width="0.4"/><polygon points="0,0 -1.3,2.2 1.3,2.2" fill="#000"/>`);
+  sym('분기 (티)', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="0" x2="0" y2="-2.5" stroke="#000" stroke-width="0.4"/><circle r="0.9" fill="#000"/>`);
+  const warn = warnings(m);
+  if (warn.length) {
+    y += 1; T(COLX, y, '확인 필요', 3, 'font-weight="700" fill="#b00"'); y += 4.5;
+    for (const w of warn.slice(0, 8)) { T(COLX, y, '⚠ ' + w.text, 2.2, 'fill="#b00"'); y += 3.6; }
+    if (warn.length > 8) { T(COLX, y, `… 외 ${warn.length - 8}건`, 2.2, 'fill="#b00"'); y += 3.6; }
+  }
+  const notes = (m.notes || []).slice(0, 4);
+  if (notes.length) {
+    y += 1; T(COLX, y, '비고', 3, 'font-weight="700"'); y += 4.5;
+    for (const n of notes) for (const line of wrap(n, 44)) { if (y > 236) break; T(COLX, y, line, 2.1, 'fill="#333"'); y += 3.2; }
+  }
+
+  // title block
+  const TB = 240;
+  out.push(`<rect x="${COLX - 1}" y="${TB}" width="${COLW}" height="45" fill="none" stroke="#000" stroke-width="0.35"/>`);
+  for (const yy of [TB + 13, TB + 22, TB + 31]) out.push(`<line x1="${COLX - 1}" y1="${yy}" x2="${COLX - 1 + COLW}" y2="${yy}" stroke="#000" stroke-width="0.2"/>`);
+  T(COLX + 1, TB + 5, '라인', 2.2, 'fill="#555"'); T(COLX + 1, TB + 10.5, m.name, m.name.length > 26 ? 3.2 : 4, 'font-weight="700"');
+  T(COLX + 1, TB + 18.5, `서비스: ${m.service || '-'}`, 2.5);
+  const state = m.source === 'local' ? '현장/편집기에서 그린 라인' : edited ? '원본 도면을 수정한 버전' : '원본 도면 판독 모델';
+  T(COLX + 1, TB + 27.5, `상태: ${state}`, 2.5);
+  const today = new Date(), d = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  T(COLX + 1, TB + 36, `작성일 ${d} · 축척 없음 (치수 mm, EL은 배관 중심)`, 2.2);
+  T(COLX + 1, TB + 41.5, 'KGI Pipe Simulator 자동 작성 · 현장 확인용 (승인 도면 아님)', 2.1, 'fill="#555"');
+
+  if (!m.segments.length) T(AREA.x + 20, AREA.y + 40, '배관이 없습니다. 편집기에서 배관을 그려 주세요.', 5);
+  svg.innerHTML = out.join('\n');
+}
+
+function wrap(text, n) {
+  const out = []; let cur = '';
+  for (const w of String(text).split(/\s+/)) { if ((cur + ' ' + w).trim().length > n && cur) { out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); }
+  if (cur) out.push(cur); return out;
+}
+
+$('b-svg').onclick = () => {
+  const src = '<?xml version="1.0" encoding="UTF-8"?>\n' + $('sheet').outerHTML.replace('<svg ', '<svg width="420mm" height="297mm" ');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
+  a.download = `${id}-iso.svg`; document.body.appendChild(a); a.click(); a.remove();
+};
+</script>
+</body>
+</html>
