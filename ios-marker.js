@@ -57,7 +57,8 @@ function zipAligned(files) {
 // model: three.js object in site coordinates (x = E, y = EL, z = -N, meters), meta: models/<id>.json.
 // widthUnit: physicalWidth value scale (Apple docs say centimeters; 'm' is a fallback to test).
 export async function buildAnchoredUSDZ(model, meta, { lowered = false, widthUnit = 'cm' } = {}) {
-  const at = meta.refPoints[0].at, dir = (meta.markers && meta.markers[0] && meta.markers[0].dir) || [1, 0];
+  const at = meta.refPoints[0].at, z = meta.refPoints[1] ? meta.refPoints[1].at : [at[0] + 1, at[1]];
+  const dir = (meta.markers && meta.markers[0] && meta.markers[0].dir) || [z[0] - at[0], z[1] - at[1]];
   const ref0 = new THREE.Vector3(at[0] / 1000, at[2] / 1000, -at[1] / 1000);
   const box = new THREE.Box3().setFromObject(model);
   const inner = new THREE.Group(); inner.add(model.clone());

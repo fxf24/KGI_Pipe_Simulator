@@ -76,7 +76,9 @@
 
 <script type="module">
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildScene } from './pipe-geom.js';
+import { refPointsOf } from './pipe-model.js';
+import { loadLine as loadPipeLine } from './pipe-store.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CameraMarkerScanner, MARKER_SIDE_M } from './marker-scan.js';
 
@@ -95,12 +97,12 @@ const knownMarkerIds = new Set(markerLine.keys());
 const pivot = new THREE.Group(); pivot.visible = false;
 let line, refs, model, box, refMarks;
 // Loads a line's metadata and real-coordinate model into the pivot (also used when a marker of another line is scanned).
+// The model is built from the line graph (pipe-model.js), so edits saved on this device show up here.
 async function loadLine(id) {
-  const meta = await fetch(`models/${id}.json`).then(r => r.json());
-  const gltf = await new GLTFLoader().loadAsync(`models/${id}.glb`);
+  const { model: pm, edited } = await loadPipeLine(id);
   if (model) pivot.remove(model);
-  lineId = id; line = meta; model = gltf.scene;
-  refs = line.refPoints.map(p => ({ label: p.label, v: toV(p.at) }));
+  lineId = id; line = pm; line.edited = edited; model = buildScene(pm);
+  refs = refPointsOf(pm).map(p => ({ label: p.label, v: toV(p.at) }));
   box = new THREE.Box3().setFromObject(model);
   refMarks = new THREE.Group(); // model reference points, compared against the taps in site mode
   for (const r of refs) {
@@ -109,8 +111,8 @@ async function loadLine(id) {
   }
   model.add(refMarks);
   pivot.add(model);
-  $('line-name').textContent = line.name;
-  $('title').textContent = line.name;
+  $('line-name').textContent = line.name + (edited ? ' (수정본)' : '');
+  $('title').textContent = line.name + (edited ? ' (수정본)' : '');
 }
 await loadLine(lineId);
 

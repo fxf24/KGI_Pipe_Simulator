@@ -54,18 +54,22 @@
   <div id="err"></div>
 </main>
 <script type="module">
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildScene } from './pipe-geom.js';
+import { refPointsOf } from './pipe-model.js';
+import { loadLine } from './pipe-store.js';
 import { buildAnchoredUSDZ, drawIosMarker } from './ios-marker.js';
 const $ = id => document.getElementById(id);
 try {
   const lineId = new URLSearchParams(location.search).get('line') || 'PA-00011';
-  const meta = await fetch(`models/${lineId}.json`).then(r => r.json());
-  $('name').textContent = `${meta.name} · 아이폰 마커 AR (실험)`;
+  const { model: pm, edited } = await loadLine(lineId);
+  const meta = { ...pm, refPoints: refPointsOf(pm) };
+  if (meta.refPoints.length < 2) throw new Error('이 라인은 기준점이 없어 마커 AR을 쓸 수 없습니다.');
+  $('name').textContent = `${meta.name}${edited ? ' (수정본)' : ''} · 아이폰 마커 AR (실험)`;
   $('spot').textContent = meta.refPoints[0].label;
   $('print').href = `markers.html?line=${encodeURIComponent(lineId)}`;
   const thumb = drawIosMarker(document.createElement('canvas'), lineId).toDataURL();
   for (const t of ['th1', 'th2', 'th3']) $(t).src = thumb;
-  const model = (await new GLTFLoader().loadAsync(`models/${lineId}.glb`)).scene;
+  const model = buildScene(pm);
   const set = async (id, opts) => {
     const url = URL.createObjectURL(await buildAnchoredUSDZ(model, meta, opts));
     $(id).href = url + '#allowsContentScaling=0';
