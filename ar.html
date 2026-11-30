@@ -32,6 +32,10 @@
   .modes small { display: block; color: var(--muted); margin-top: 2px; }
   #support { font-size: 13px; }
   a { color: var(--accent); }
+  .bar { position: relative; z-index: 1; }
+  #edit-bar { max-height: 46vh; overflow-y: auto; }
+  #tapcatch { position: absolute; inset: 0; pointer-events: auto; }
+  [hidden] { display: none !important; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -54,6 +58,8 @@
         <span><b>현장 정합 (점 찍기, 1:1)</b><small>도면의 기준점 2곳을 실제 바닥에서 찍으면, 배관이 실제 크기로 그 자리에 놓입니다.</small></span></label>
       <label><input type="radio" name="mode" value="mini">
         <span><b>축소 모형</b><small>책상·바닥에 두 점을 찍으면, 그 길이에 맞춰 축소된 모형이 놓입니다.</small></span></label>
+      <label><input type="radio" name="mode" value="new">
+        <span><b>빈 곳에서 새 배관 그리기</b><small>바닥 두 점(시작점, 기준 방향)을 찍고 그 자리에서 배관을 이어 그립니다. 그린 라인은 이 기기에 저장됩니다.</small></span></label>
     </div>
     <p id="support">AR 지원 여부 확인 중…</p>
     <div class="btns">
@@ -65,20 +71,27 @@
 </div>
 
 <div id="overlay">
+  <div id="tapcatch" hidden></div>
   <div class="bar"><div id="title"></div><div id="msg"></div><div id="status"></div><div id="err"></div></div>
+  <div class="bottom">
+  <div class="bar" id="edit-bar" hidden><div id="edit-panel"></div></div>
+  <div class="bar btns" id="measure-bar" hidden><span>📍 화면 가운데 <b>흰 원</b>을 배관이 갈 지점의 바닥에 맞추고</span><button class="primary" id="btn-here">여기</button><button id="btn-mcancel">취소</button></div>
   <div class="bar btns" id="controls">
     <button class="primary" id="btn-mark">점 찍기</button>
+    <button id="btn-edit" hidden>✏️ 편집</button>
     <button id="btn-height" hidden>바닥으로 내리기</button>
     <button id="btn-reset">다시 지정</button>
     <button id="btn-exit">종료</button>
+  </div>
   </div>
 </div>
 
 <script type="module">
 import * as THREE from 'three';
 import { buildScene } from './pipe-geom.js';
-import { refPointsOf } from './pipe-model.js';
-import { loadLine as loadPipeLine } from './pipe-store.js';
+import { refPointsOf, newModel } from './pipe-model.js';
+import { loadLine as loadPipeLine, saveLine } from './pipe-store.js';
+import { PipeEditor } from './pipe-editor-ui.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CameraMarkerScanner, MARKER_SIDE_M } from './marker-scan.js';
 
@@ -96,6 +109,41 @@ const knownMarkerIds = new Set(markerLine.keys());
 
 const pivot = new THREE.Group(); pivot.visible = false;
 let line, refs, model, box, refMarks;
+const modelBox = o => { const b = new THREE.Box3().setFromObject(o); return b.isEmpty() ? b.set(new THREE.Vector3(), new THREE.Vector3()) : b; };
+
+// ---------- editing in AR (same panel as editor.html; edits are saved on this device) ----------
+let editing = false, measuring = null;
+const ed = new PipeEditor({ panel: $('edit-panel'), root: pivot, onChange: onEdited, measureFloor });
+ed.overlay.visible = false;
+function onEdited(pm) {
+  line = pm;
+  if (model) pivot.remove(model);
+  model = buildScene(pm); model.add(refMarks); pivot.add(model);
+  box = modelBox(model);
+  if (!pm.refPoints || pm.refPoints.length < 2)   // keep the alignment points this session used
+    pm.refPoints = refs.map(r => ({ label: r.label, at: [Math.round(r.v.x * 1000), Math.round(-r.v.z * 1000), Math.round(r.v.y * 1000)] }));
+  try { saveLine(pm); line.edited = true; $('title').textContent = pm.name + (pm.source === 'local' ? '' : ' (수정본)'); } catch (e) { showError(e); }
+  if (lowered) relayout();
+}
+function setEditing(on) {
+  editing = on;
+  $('edit-bar').hidden = !on; $('tapcatch').hidden = !on || !xrActive;
+  $('btn-edit').textContent = on ? '✏️ 편집 끝' : '✏️ 편집';
+  ed.overlay.visible = on; if (on) ed.refresh();
+}
+// Resolves with the floor point under the reticle in model coordinates [E, N] (mm), or null when cancelled.
+function measureFloor() {
+  return new Promise(res => { measuring = { res }; $('measure-bar').hidden = false; $('edit-bar').hidden = true; });
+}
+function finishMeasure(ok = true) {
+  const m = measuring; if (!m) return;
+  if (ok && !hit) { status('흰 원이 보이지 않습니다. 바닥을 비춰 주세요.'); return; }
+  measuring = null; $('measure-bar').hidden = true; $('edit-bar').hidden = !editing;
+  if (!ok) return m.res(null);
+  pivot.updateMatrixWorld(true);
+  const p = pivot.worldToLocal(hit.clone());
+  m.res([p.x * 1000, -p.z * 1000]);
+}
 // Loads a line's metadata and real-coordinate model into the pivot (also used when a marker of another line is scanned).
 // The model is built from the line graph (pipe-model.js), so edits saved on this device show up here.
 async function loadLine(id) {
@@ -103,7 +151,8 @@ async function loadLine(id) {
   if (model) pivot.remove(model);
   lineId = id; line = pm; line.edited = edited; model = buildScene(pm);
   refs = refPointsOf(pm).map(p => ({ label: p.label, v: toV(p.at) }));
-  box = new THREE.Box3().setFromObject(model);
+  box = modelBox(model);
+  ed.setModel(pm);
   refMarks = new THREE.Group(); // model reference points, compared against the taps in site mode
   for (const r of refs) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), new THREE.MeshBasicMaterial({ color: 0x3fbf6f }));
@@ -111,8 +160,9 @@ async function loadLine(id) {
   }
   model.add(refMarks);
   pivot.add(model);
-  $('line-name').textContent = line.name + (edited ? ' (수정본)' : '');
-  $('title').textContent = line.name + (edited ? ' (수정본)' : '');
+  const tag = edited && pm.source !== 'local' ? ' (수정본)' : '';
+  $('line-name').textContent = line.name + tag;
+  $('title').textContent = line.name + tag;
 }
 await loadLine(lineId);
 
@@ -151,6 +201,9 @@ function prompt() {
   if (mode === 'marker') return markerPrompt();
   if (taps.length >= 2) return;
   const n = taps.length + 1;
+  if (mode === 'new') return msg(n === 1
+    ? '<b>1번 점</b>: 새 배관 <b>시작점 바로 아래 바닥</b>을 비추고 <b>점 찍기</b><br><small>다음에 다시 맞출 수 있게 이 자리를 테이프 등으로 표시해 두세요.</small>'
+    : '<b>2번 점</b>: 배관이 나갈 쪽(도면의 동쪽 E로 삼을 방향) 바닥을 <b>2 m 이상</b> 떨어져 찍으세요<br><small>이 자리도 표시해 두세요.</small>');
   msg(mode === 'site'
     ? `<b>${n}번 점</b>: 「${refs[taps.length].label}」 위치를 비추고 <b>점 찍기</b>`
     : `<b>${n}번 점</b>: 모형을 놓을 길이의 ${n === 1 ? '시작' : '끝'}점을 비추고 <b>점 찍기</b>`);
@@ -211,6 +264,7 @@ function place() {
   const d = B.clone().sub(A); d.y = 0;
   const realDist = d.length();
   if (realDist < 0.05) { reset(); msg('두 점이 너무 가깝습니다. 다시 찍어 주세요.'); return; }
+  if (mode === 'new') return placeNew(realDist);
   const r = computePlacement();
   if (mode === 'site') {
     const err = (realDist - r.modelDist) * 100;
@@ -224,7 +278,24 @@ function place() {
   }
   refMarks.visible = mode === 'site' && !lowered;
   pivot.visible = true; reticle.visible = false;
-  $('btn-mark').hidden = true;
+  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
+}
+
+// New line drawn on site: tap 1 is the model origin (E 0, N 0, floor), tap 2 sets the +E direction.
+function placeNew(realDist) {
+  const d = Math.round(realDist * 1000);
+  const pm = newModel({ name: '새 라인 (현장)', source: 'local' });
+  pm.refPoints = [{ label: '시작 기준점 (1번 점, 표시한 자리)', at: [0, 0, 0] }, { label: `방향 기준점 (2번 점, 1번에서 ${d} mm)`, at: [d, 0, 0] }];
+  if (model) pivot.remove(model);
+  lineId = pm.id; line = pm; model = new THREE.Group(); model.add(refMarks); pivot.add(model); box = modelBox(model);
+  refs = pm.refPoints.map(p => ({ label: p.label, v: toV(p.at) }));
+  computePlacement();
+  history.replaceState(null, '', `ar.html?line=${encodeURIComponent(pm.id)}`);
+  $('title').textContent = pm.name;
+  msg(`기준 잡힘 (두 점 거리 ${d} mm). 아래에서 <b>시작점 높이(EL, 바닥에서 배관 중심까지 mm)</b>를 정하고 시작점을 만든 뒤, 잇기로 배관을 이어 가세요.`);
+  refMarks.visible = false; pivot.visible = true; reticle.visible = false;
+  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
+  ed.setModel(pm); setEditing(true);
 }
 
 function reset() {
@@ -233,7 +304,9 @@ function reset() {
   for (const m of mk) m && m.anchor && m.anchor.delete && m.anchor.delete();
   tapAnchors = []; mk = []; mkSamples.clear();
   taps = []; markers.clear(); pivot.visible = false;
-  $('btn-mark').hidden = mode === 'marker'; $('btn-height').hidden = true;
+  if (measuring) finishMeasure(false);
+  setEditing(false);
+  $('btn-mark').hidden = mode === 'marker'; $('btn-height').hidden = true; $('btn-edit').hidden = true;
   prompt();
 }
 
@@ -309,19 +382,33 @@ function placeFromMarkers(announce) {
   }
   refMarks.visible = !lowered;
   pivot.visible = true;
-  $('btn-height').hidden = false;
+  $('btn-height').hidden = false; $('btn-edit').hidden = false;
 }
 
 $('btn-mark').addEventListener('click', mark);
 $('btn-reset').addEventListener('click', reset);
+function relayout() {
+  if (mode === 'marker') placeFromMarkers(false);
+  else if (taps.length === 2) computePlacement();
+}
 $('btn-height').addEventListener('click', () => {
   lowered = !lowered;
   $('btn-height').textContent = lowered ? '실제 높이로' : '바닥으로 내리기';
   if (mode === 'marker') placeFromMarkers(false);
-  else if (taps.length === 2) place();
+  else if (taps.length === 2) { if (mode === 'new') relayout(); else place(); }
+});
+$('btn-edit').addEventListener('click', () => setEditing(!editing));
+$('btn-here').addEventListener('click', () => finishMeasure(true));
+$('btn-mcancel').addEventListener('click', () => finishMeasure(false));
+// In edit mode a screen tap selects the point / pipe / part under the finger (or confirms a floor measurement).
+$('tapcatch').addEventListener('pointerup', e => {
+  try {
+    if (measuring) return finishMeasure(true);
+    ed.pick(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, e.clientX, e.clientY, innerWidth, innerHeight);
+  } catch (err) { showError(err); }
 });
 // Buttons inside the AR DOM overlay must not also count as a screen tap.
-$('controls').addEventListener('beforexrselect', e => e.preventDefault());
+for (const id of ['controls', 'edit-bar', 'measure-bar', 'tapcatch']) $(id).addEventListener('beforexrselect', e => e.preventDefault());
 
 function begin() {
   mode = document.querySelector('input[name=mode]:checked').value;
@@ -371,18 +458,18 @@ async function startAR() {
       const ref = renderer.xr.getReferenceSpace();
       reticle.visible = false;
       let res = [];
-      if (frame && hitSource && taps.length < 2) {
+      if (frame && hitSource && (taps.length < 2 || measuring)) {
         res = frame.getHitTestResults(hitSource);
         const pose = res.length ? res[0].getPose(ref) : null;  // getPose may return null
         if (pose) {
           reticle.matrix.fromArray(pose.transform.matrix);
-          reticle.visible = mode !== 'marker';
+          reticle.visible = mode !== 'marker' || !!measuring;
           hit = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
           floorY = hit.y;
         } else hit = null;   // only mark where the ring is right now
         const found = !!hit;
         if (found !== floorShown) { floorShown = found; status(floorText(found)); }
-      } else if (floorShown !== null && taps.length >= 2) { floorShown = null; status(anchorsOK ? '' : floorText(true).split('\n')[1]); }
+      } else if (floorShown !== null && taps.length >= 2 && !measuring) { floorShown = null; status(anchorsOK ? '' : floorText(true).split('\n')[1]); }
 
       if (frame && anchorsOK) {
         // create anchors for new taps (only possible inside an XR frame)
@@ -454,12 +541,16 @@ function startSim() {
     return ray.ray.intersectPlane(floor, new THREE.Vector3());
   };
   renderer.domElement.addEventListener('pointermove', e => {
-    hit = taps.length < 2 ? toHit(e) : null;
+    hit = taps.length < 2 || measuring ? toHit(e) : null;
     reticle.visible = !!hit; if (hit) reticle.position.copy(hit);
   });
   renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', e => {
-    if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) { hit = toHit(e); mark(); }
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) >= 5) return;
+    hit = toHit(e);
+    if (measuring) finishMeasure(true);
+    else if (editing) ed.pick(camera, e.clientX, e.clientY, innerWidth, innerHeight);
+    else mark();
   });
   begin();
   msg($('msg').innerHTML + (mode === 'marker'
@@ -470,6 +561,7 @@ function startSim() {
 $('btn-sim').addEventListener('click', startSim);
 // debug hooks for automated checks
 window.__ar = {
+  ed, get editing() { return editing; }, finishMeasure, camera, get hit() { return hit; },
   get taps() { return taps; }, get refs() { return refs; }, get box() { return box; }, get line() { return line; }, get mk() { return mk; },
   pivot, place, THREE, setTaps: (a, b) => { taps = [a, b]; place(); },
   // feeds a marker detection (floor position x/z in meters, arrow angle in degrees) as if the camera saw it
