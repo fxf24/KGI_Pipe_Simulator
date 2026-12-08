@@ -104,29 +104,83 @@ function draw(m, edited) {
   const angleOf = u => { let a = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (a > 90) a -= 180; if (a <= -90) a += 180; return a; };
 
   // ---- text placement with simple collision avoidance ----
-  const boxes = [];
-  const textBox = (x, y, txt, size, rot) => {
-    const w = txt.length * size * 0.58 + 0.6, h = size * 1.15, r = rot * Math.PI / 180;
-    const cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
-    const bw = w * cs + h * sn, bh = w * sn + h * cs;
-    return [x - bw / 2, y - bh / 2, x + bw / 2, y + bh / 2];
+  // Every drawn line (pipe, fitting, dimension / extension line, leader) is registered with its half width, and every
+  // label or symbol as an oriented box; a label takes the first candidate spot that touches neither, else the least bad.
+  const boxes = [], lines = [];
+  const reg = (a, b, hw = 0.1) => lines.push([a[0], a[1], b[0], b[1], hw]);
+  const obb = (c, u, hw, hh) => ({ c, u, hw, hh });
+  const aabb = (x0, y0, x1, y1) => obb([(x0 + x1) / 2, (y0 + y1) / 2], [1, 0], (x1 - x0) / 2, (y1 - y0) / 2);
+  const textObb = (c, txt, size, rot, pad = 0.3) => {
+    const w = [...String(txt)].reduce((s, ch) => s + (ch.charCodeAt(0) > 0x2000 ? 1 : 0.58), 0) * size + 0.4, r = rot * Math.PI / 180;
+    return obb(c, [Math.cos(r), Math.sin(r)], w / 2 + pad, size * 0.6 + pad);
   };
-  const hits = b => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
-  // tries the candidate centers in order, returns the first free one (or the first)
-  const placeText = (cands, txt, size, rot, attrs = '') => {
-    let pick = cands[0], bx = textBox(...pick, txt, size, rot);
-    for (const c of cands) { const b = textBox(...c, txt, size, rot); if (!hits(b) && inArea(b)) { pick = c; bx = b; break; } }
-    boxes.push(bx);
-    out.push(`<text x="${f(pick[0])}" y="${f(pick[1])}" font-size="${size}" text-anchor="middle" dominant-baseline="central" ${FONT} transform="rotate(${f(rot)} ${f(pick[0])} ${f(pick[1])})" ${attrs}>${esc(txt)}</text>`);
-    return pick;
+  // does line l (with its half width) touch box B: clip the segment in the box's own frame (Liang-Barsky)
+  const lineHits = (B, l) => {
+    const ex = B.hw + l[4], ey = B.hh + l[4], [ux, uy] = B.u;
+    const loc = (X, Y) => [(X - B.c[0]) * ux + (Y - B.c[1]) * uy, -(X - B.c[0]) * uy + (Y - B.c[1]) * ux];
+    const p = loc(l[0], l[1]), q = loc(l[2], l[3]), dx = q[0] - p[0], dy = q[1] - p[1];
+    let t0 = 0, t1 = 1;
+    for (const [pp, qq] of [[-dx, p[0] + ex], [dx, ex - p[0]], [-dy, p[1] + ey], [dy, ey - p[1]]]) {
+      if (Math.abs(pp) < 1e-12) { if (qq < 0) return false; continue; }
+      const r = qq / pp;
+      if (pp < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return true;
   };
-  const inArea = b => b[0] >= AREA.x && b[2] <= AREA.x + AREA.w && b[1] >= AREA.y && b[3] <= AREA.y + AREA.h;
+  const boxHits = (A, B) => {   // separating axis test for two oriented boxes
+    const d = sub2(B.c, A.c), pr = (o, ax) => o.hw * Math.abs(o.u[0] * ax[0] + o.u[1] * ax[1]) + o.hh * Math.abs(-o.u[1] * ax[0] + o.u[0] * ax[1]);
+    for (const ax of [A.u, [-A.u[1], A.u[0]], B.u, [-B.u[1], B.u[0]]])
+      if (Math.abs(d[0] * ax[0] + d[1] * ax[1]) > pr(A, ax) + pr(B, ax)) return false;
+    return true;
+  };
+  const inArea = B => [[1, 1], [1, -1], [-1, 1], [-1, -1]].every(([i, j]) => {
+    const x = B.c[0] + B.u[0] * B.hw * i - B.u[1] * B.hh * j, y = B.c[1] + B.u[1] * B.hw * i + B.u[0] * B.hh * j;
+    return x >= AREA.x && x <= AREA.x + AREA.w && y >= AREA.y && y <= AREA.y + AREA.h;
+  });
+  const cost = B => (inArea(B) ? 0 : 1000) + boxes.filter(o => boxHits(B, o)).length * 10 + lines.filter(l => lineHits(B, l)).length;
+  // where a leader from the anchor meets the edge of box B (unpadded)
+  const edgeToward = (B, a, pad = 0.3) => {
+    const d = sub2(a, B.c), lx = d[0] * B.u[0] + d[1] * B.u[1], ly = -d[0] * B.u[1] + d[1] * B.u[0];
+    const t = Math.min((B.hw - pad) / (Math.abs(lx) || 1e-9), (B.hh - pad) / (Math.abs(ly) || 1e-9), 1);
+    return [B.c[0] + d[0] * t, B.c[1] + d[1] * t];
+  };
+  const leaderCost = (B, a0) => { const e = edgeToward(B, a0); if (len2(sub2(e, a0)) < 1.7) return 0;
+    const a = along(a0, unit2(sub2(e, a0)), 1.2), L = len2(sub2(e, a));   // its root sits on the pipe it labels: skip that
+    const S = obb([(a[0] + e[0]) / 2, (a[1] + e[1]) / 2], unit2(sub2(e, a)), L / 2, 0.05);
+    return boxes.filter(o => boxHits(S, o)).length * 10 + lines.filter(l => lineHits(S, l)).length; };
+  // anchor: the point the text belongs to. If no candidate is clear, look further out around it and add a leader.
+  const placeText = (cands, txt, size, rot, attrs = '', anchor = null, leadFrom = null) => {   // leadFrom: a leader will run from there, count what it crosses
+    let best = null;
+    for (const c of cands) {
+      const B = textObb(c, txt, size, rot), k = cost(B) + (leadFrom ? leaderCost(B, leadFrom) : 0);
+      if (!best || k < best.k) best = { c, B, k };
+      if (k === 0) break;
+    }
+    if (best.k > 0 && anchor) {
+      // nearest ring with a spot where the text itself is clear; on it, the leader crossing the fewest lines
+      for (let r = 6, far = null; r <= 30 && !far; r += 2.5) {
+        for (let i = 0; i < 24; i++) {
+          const t = i * Math.PI / 12, c = [anchor[0] + Math.cos(t) * r * 1.4, anchor[1] + Math.sin(t) * r], B = textObb(c, txt, size, rot);
+          if (cost(B) > 0) continue;
+          const k = leaderCost(B, anchor); if (!far || k < far.k) far = { c, B, k, lead: true };
+        }
+        if (far) best = far;
+      }
+    }
+    if (best.lead) LINE(anchor, edgeToward(best.B, anchor), 0.13);
+    boxes.push(best.B);
+    const p = best.c;
+    out.push(`<text x="${f(p[0])}" y="${f(p[1])}" font-size="${size}" text-anchor="middle" dominant-baseline="central" ${FONT} transform="rotate(${f(rot)} ${f(p[0])} ${f(p[1])})" ${attrs}>${esc(txt)}</text>`);
+    return best.B;
+  };
+  boxes.push(aabb(AREA.x + 4, AREA.y + 2, AREA.x + 24, AREA.y + 22));   // north arrow corner
+  const LINE = (a, b, w, hw = w / 2, extra = '') => { out.push(`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="#000" stroke-width="${w}" ${extra}/>`); reg(a, b, hw); };
 
   // ---- pipes ----
   const sw = size => (SIZES[size].od >= 160 ? 0.9 : SIZES[size].od >= 55 ? 0.6 : 0.4);
   for (const sg of m.segments) {
     const a = NP(sg.a), b = NP(sg.b);
-    out.push(`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="#000" stroke-width="${sw(sg.size)}" stroke-linecap="round"/>`);
+    LINE(a, b, sw(sg.size), sw(sg.size) / 2 + 0.1, 'stroke-linecap="round"');
   }
   // a valve symbol right next to a tee would merge with the tee body: on paper it is drawn at least VMIN mm from a tee
   // node (symbol only - dimensions keep the true position); its flanges follow it
@@ -160,11 +214,10 @@ function draw(m, edited) {
       if (olet && sg.size !== small.size) continue;   // a sockolet sits on the header: body on the branch leg only
       const bl = Math.max(1.2, Math.min(2.6, nearestOnLeg(sg, n.id) - 0.8));   // shorter body where a valve sits close
       const u = unit2(sub2(NP(other(sg, n.id)), c)), e = along(c, u, bl), nn = [-u[1], u[0]];
-      out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(e[0])}" y2="${f(e[1])}" stroke="#000" stroke-width="${f(Math.min(sw(sg.size) * 2.6, 1.5))}" stroke-linecap="butt"/>`);
-      const t1 = along(e, nn, 1.3), t2 = along(e, nn, -1.3);
-      out.push(`<line x1="${f(t1[0])}" y1="${f(t1[1])}" x2="${f(t2[0])}" y2="${f(t2[1])}" stroke="#000" stroke-width="0.3"/>`);
+      const bw = Math.min(sw(sg.size) * 2.6, 1.5);
+      LINE(c, e, f(bw), bw / 2, 'stroke-linecap="butt"');
+      LINE(along(e, nn, 1.3), along(e, nn, -1.3), 0.3);
     }
-    boxes.push([c[0] - 3, c[1] - 3, c[0] + 3, c[1] + 3]);
     const { k, tag } = teeKey(ss); if (teeLabelled.has(k)) continue; teeLabelled.add(k);
     teeCallouts.push({ c, txt: `${k} ${tag}${teeCount[k] > 1 ? ` (TYP.${teeCount[k]})` : ''}` });
   }
@@ -181,77 +234,106 @@ function draw(m, edited) {
         out.push(`<polygon points="${tri(-1)}" fill="#fff" stroke="#000" stroke-width="0.3"/><polygon points="${tri(1)}" fill="#fff" stroke="#000" stroke-width="0.3"/>`);
         const st = along(c, sideN(u), 2.2); out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(st[0])}" y2="${f(st[1])}" stroke="#000" stroke-width="0.25"/>`);
         const w1 = along(st, u, -1), w2 = along(st, u, 1); out.push(`<line x1="${f(w1[0])}" y1="${f(w1[1])}" x2="${f(w2[0])}" y2="${f(w2[1])}" stroke="#000" stroke-width="0.35"/>`);
-        boxes.push([c[0] - 2.2, c[1] - 2.2, c[0] + 2.2, c[1] + 2.2]);
+        boxes.push(obb(c, u, 1.9, 1.4), obb(along(c, sideN(u), 1.7), u, 1.1, 0.6));
       } else if (p.type === 'flange') {
         const v = m.parts.find(q => q.type === 'valve' && q.seg === p.seg && Math.abs(q.at - p.at) < SIZES[sg.size].vl);
         if (v) { const { c: vc, moved } = valveAt(sg, v), d = len2(sub2(c, vc)); if (d < FL || moved) c = along(vc, p.at < v.at ? [-u[0], -u[1]] : u, FL); }
         const q1 = along(c, n, 1.5), q2 = along(c, n, -1.5);
-        out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.45"/>`);
+        LINE(q1, q2, 0.45);
       } else if (p.type === 'support') {
         out.push(`<polygon points="${f(c[0])},${f(c[1] + 0.7)} ${f(c[0] - 1.3)},${f(c[1] + 2.9)} ${f(c[0] + 1.3)},${f(c[1] + 2.9)}" fill="#000"/>`);
-        boxes.push([c[0] - 1.4, c[1] + 0.6, c[0] + 1.4, c[1] + 3]);
+        boxes.push(aabb(c[0] - 1.4, c[1] + 0.6, c[0] + 1.4, c[1] + 3));
       }
     } else if (p.node) {
       const ss = segsAt(m, p.node); if (!ss.length) continue;
       const c = NP(p.node), o = NP(other(ss[0], p.node)), u = unit2(sub2(c, o)), n = [-u[1], u[0]];
-      const ln = (cc, k, w) => { const q1 = along(cc, n, k), q2 = along(cc, n, -k); out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="${w}"/>`); };
+      const ln = (cc, k, w) => LINE(along(cc, n, k), along(cc, n, -k), w);
+      boxes.push(aabb(c[0] - 1.6, c[1] - 1.6, c[0] + 1.6, c[1] + 1.6));
       if (p.type === 'cap') { const cc = along(c, u, 0.3); out.push(`<path d="M ${f(along(cc, n, 1.1)[0])} ${f(along(cc, n, 1.1)[1])} A 1.1 1.1 0 0 1 ${f(along(cc, n, -1.1)[0])} ${f(along(cc, n, -1.1)[1])}" fill="none" stroke="#000" stroke-width="0.4" transform="rotate(0)"/>`); ln(c, 1.1, 0.4); }
       else if (p.type === 'blind') { ln(c, 1.5, 0.45); ln(along(c, u, 0.8), 1.5, 0.8); }
     }
   }
 
   // ---- dimensions: chains between segment ends, valves and supports ----
+  // All lines are drawn first and every number is placed afterwards, so no number lands on a line drawn after it.
+  // Each chain takes the side / offset whose dimension and extension lines cross the fewest other lines.
+  const jobs = [];
+  const segCost = (a, b) => { const L = len2(sub2(b, a)); if (L < 0.01) return 0;
+    const B = obb([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], unit2(sub2(b, a)), L / 2, 0.05);
+    return lines.filter(l => lineHits(B, l)).length + boxes.filter(o => boxHits(B, o)).length * 3; };
+  const tw = (txt, size) => textObb([0, 0], txt, size, 0, 0).hw * 2;
   for (const sg of m.segments) {
     const L = segLen(m, sg), paper = len2(sub2(NP(sg.b), NP(sg.a)));
     // supports always split the dimension chain; valves only on pipes long enough on paper to hold the extra numbers
     const stops = [0, L, ...m.parts.filter(p => p.seg === sg.id && (p.type === 'support' || (p.type === 'valve' && paper >= 30))).map(p => p.at)]
       .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1);
+    const pieces = [];
     for (let i = 0; i + 1 < stops.length; i++) {
       const t0 = stops[i], t1 = stops[i + 1], a = SP(sg, t0), b = SP(sg, t1);
       // round the positions, not the pieces, so a chain still adds up to the rounded pipe length
       const dl = r10(t1) - r10(t0); if (dl <= 0) continue;
-      const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = dl.toLocaleString('en-US'), rot = angleOf(u);
-      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      if (plen >= 5) {
-        const d = 3.2, a2 = along(a, n, d), b2 = along(b, n, d);
-        out.push(`<g stroke="#000" stroke-width="0.15" fill="none"><line x1="${f(along(a, n, 0.8)[0])}" y1="${f(along(a, n, 0.8)[1])}" x2="${f(along(a, n, d + 0.8)[0])}" y2="${f(along(a, n, d + 0.8)[1])}"/>` +
-          `<line x1="${f(along(b, n, 0.8)[0])}" y1="${f(along(b, n, 0.8)[1])}" x2="${f(along(b, n, d + 0.8)[0])}" y2="${f(along(b, n, d + 0.8)[1])}"/>` +
-          `<line x1="${f(a2[0])}" y1="${f(a2[1])}" x2="${f(b2[0])}" y2="${f(b2[1])}"/>` +
-          [a2, b2].map(q => { const k1 = along(along(q, u, -0.6), n, -0.6), k2 = along(along(q, u, 0.6), n, 0.6); return `<line x1="${f(k1[0])}" y1="${f(k1[1])}" x2="${f(k2[0])}" y2="${f(k2[1])}" stroke-width="0.3"/>`; }).join('') + '</g>');
-        placeText([along(mid, n, d + 1.6), along(mid, n, d + 4), along(mid, n, -2.2)], txt, 2.2, rot);
+      pieces.push({ a, b, txt: dl.toLocaleString('en-US'), plen: len2(sub2(b, a)) });
+    }
+    if (!pieces.length || paper < 0.01) continue;
+    const u = unit2(sub2(NP(sg.b), NP(sg.a))), n0 = sideN(u), rot = angleOf(u), long = pieces.filter(p => p.plen >= 5);
+    let best = null;
+    for (const [n, d] of [[n0, 3.2], [[-n0[0], -n0[1]], 3.2], [n0, 5.6], [[-n0[0], -n0[1]], 5.6]]) {
+      let k = 0;
+      for (const p of long) k += segCost(along(p.a, n, d), along(p.b, n, d)) + segCost(along(p.a, n, 0.8), along(p.a, n, d)) + segCost(along(p.b, n, 0.8), along(p.b, n, d));
+      if (!best || k < best.k) best = { n, d, k };
+      if (k === 0) break;
+    }
+    const { n, d } = best, nb = [-n[0], -n[1]];
+    for (const p of long) {   // draw first, register after, so a chain does not count its own pieces
+      const a2 = along(p.a, n, d), b2 = along(p.b, n, d);
+      out.push(`<g stroke="#000" stroke-width="0.15" fill="none">` + [[along(p.a, n, 0.8), along(p.a, n, d + 0.8)], [along(p.b, n, 0.8), along(p.b, n, d + 0.8)], [a2, b2]]
+        .map(([q1, q2]) => `<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}"/>`).join('') +
+        [a2, b2].map(q => { const k1 = along(along(q, u, -0.6), n, -0.6), k2 = along(along(q, u, 0.6), n, 0.6); return `<line x1="${f(k1[0])}" y1="${f(k1[1])}" x2="${f(k2[0])}" y2="${f(k2[1])}" stroke-width="0.3"/>`; }).join('') + '</g>');
+    }
+    for (const p of long) { reg(along(p.a, n, 0.8), along(p.a, n, d + 0.8)); reg(along(p.b, n, 0.8), along(p.b, n, d + 0.8)); reg(along(p.a, n, d), along(p.b, n, d), 0.08);
+      for (const q of [along(p.a, n, d), along(p.b, n, d)]) reg(along(along(q, u, -0.6), n, -0.6), along(along(q, u, 0.6), n, 0.6), 0.15); }
+    for (const p of pieces) {
+      const mid = [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2], at = (k, o, side = n) => along(along(mid, u, k), side, o);
+      if (p.plen >= 5) {
+        const s = 2.2, w = tw(p.txt, s), sh = [0, w / 2 + 1.5, -(w / 2 + 1.5), w + 3, -(w + 3)];
+        jobs.push({ cands: [...sh.map(k => at(k, d + 1.8)), ...sh.map(k => at(k, d + 4.4)), ...sh.slice(0, 3).map(k => at(k, 2.4, nb))], txt: p.txt, size: s, rot, anchor: at(0, d) });
       } else {
-        placeText([along(mid, n, 2), along(mid, n, -2), along(mid, n, 4.5), along(mid, n, -4.5)], txt, 1.9, rot);
+        const s = 1.9, w = tw(p.txt, s), sh = [0, w / 2 + 2, -(w / 2 + 2), w + 4, -(w + 4)];
+        jobs.push({ cands: [2.4, -2.4, 4.6, -4.6, 7, -7].flatMap(o => sh.map(k => at(k, o))), txt: p.txt, size: s, rot, anchor: mid });
       }
     }
   }
+  for (const j of jobs) placeText(j.cands, j.txt, j.size, j.rot, '', j.anchor);
 
   // ---- elevations, branch notes, start coordinates ----
   // EL at the start, at pipe ends and where the run changes height (not repeated at every tee)
+  const ring = (c, pts) => pts.map(([dx, dy]) => [c[0] + dx, c[1] + dy]);
   const elNodes = new Set([m.nodes[0] && m.nodes[0].id]);
   for (const sg of m.segments) if (Math.abs(segDir(m, sg)[2]) > 0.01)
     for (const x of [sg.a, sg.b]) if (segsAt(m, x).length <= 2) elNodes.add(x);
   for (const n of m.nodes) if (segsAt(m, n.id).length === 1) elNodes.add(n.id);
   for (const nid of elNodes) {
+    if (m.nodes.length && nid === m.nodes[0].id) continue;   // the start label below carries its EL
     const n = node(m, nid); if (!n) continue;
     const c = NP(n.id), txt = `EL+${fmt(n.p[2])}`;
-    placeText([[c[0] + 9, c[1] + 2.2], [c[0] - 9, c[1] + 2.2], [c[0] + 9, c[1] - 2.2], [c[0] - 9, c[1] - 2.2], [c[0] + 9, c[1] + 5]], txt, 2, 0, 'fill="#333"');
+    placeText(ring(c, [[8, 2.6], [-8, 2.6], [8, -2.6], [-8, -2.6], [8, 5], [-8, 5], [8, -5], [-8, -5], [0, 4.2], [0, -4.2], [11, 0], [-11, 0], [12, 7.5], [-12, 7.5], [12, -7.5], [-12, -7.5]]), txt, 2, 0, 'fill="#333"', c);
   }
   for (const sg of m.segments) if (sg.note) {
     const ends = [sg.a, sg.b].filter(x => segsAt(m, x).length === 1);
     const c = NP(ends[0] || sg.b);
-    placeText([[c[0], c[1] - 3], [c[0], c[1] - 6.5], [c[0] - 12, c[1] - 3], [c[0] + 12, c[1] - 3], [c[0] - 12, c[1] - 6.5]], sg.note.replace('→', 'TO'), 2.2, 0, 'font-weight="600"');
+    placeText(ring(c, [[0, -3], [0, -6.5], [-12, -3], [12, -3], [-12, -6.5], [12, -6.5], [0, 3.5], [0, 7], [-14, 3.5], [14, 3.5]]), sg.note.replace('→', 'TO'), 2.2, 0, 'font-weight="600"', c);
   }
   if (m.nodes.length) {
     const n0 = m.nodes[0], c = NP(n0.id);
-    placeText([[c[0] - 14, c[1] - 3], [c[0] - 14, c[1] + 3], [c[0] + 14, c[1] - 6]], `시작 E${fmt(n0.p[0])} N${fmt(n0.p[1])}`, 2, 0, 'fill="#333"');
+    const st = `시작 E${fmt(n0.p[0])} N${fmt(n0.p[1])} EL+${fmt(n0.p[2])}`, dx = tw(st, 2) / 2 + 2.5;
+    placeText(ring(c, [[-dx, -3], [-dx, 3], [dx, -3], [dx, 3], [-dx, -6.5], [-dx, 6.5], [dx, -6.5], [dx, 6.5], [0, -4.5], [0, 4.5], [0, -8], [0, 8]]), st, 2, 0, 'fill="#333"', c);
   }
 
-  // tee callouts with a leader, placed after the dimensions so they keep clear of them
+  // tee callouts with a leader, placed last so they keep clear of everything else
   for (const t of teeCallouts) {
-    const c = t.c, cands = [[-16, -9], [16, -9], [-16, 9], [16, 9], [-22, -15], [22, -15], [0, -14], [0, 14]].map(d => [c[0] + d[0], c[1] + d[1]]);
-    const p = placeText(cands, t.txt, 2.2, 0, 'font-weight="600"');
-    const half = t.txt.length * 2.2 * 0.29, ex = p[0] + (c[0] < p[0] ? -half : half);   // leader ends at the text's near side
-    out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(ex)}" y2="${f(p[1])}" stroke="#000" stroke-width="0.18"/>`);
+    const c = t.c, cands = ring(c, [[-16, -9], [16, -9], [-16, 9], [16, 9], [-22, -15], [22, -15], [0, -14], [0, 14], [-26, -4], [26, -4], [-22, 15], [22, 15], [26, 9], [-26, 9], [12, 18], [-12, 18], [-30, -20], [30, -20], [30, 20], [-30, 20]]);
+    const B = placeText(cands, t.txt, 2.2, 0, 'font-weight="600"', null, c);
+    LINE(c, edgeToward(B, c), 0.18);   // leader ends at the text's edge
     out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="0.35" fill="#000"/>`);
   }
 
