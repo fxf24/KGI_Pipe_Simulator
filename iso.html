@@ -80,25 +80,55 @@ function draw(m, edited) {
   // ---- isometric projection: E up-right, N up-left, EL up (like the received drawings) ----
   const C30 = Math.cos(Math.PI / 6), S30 = 0.5;
   const iso = p => [(p[0] - p[1]) * C30, -(p[0] + p[1]) * S30 - p[2]];
-  const pts = m.nodes.map(n => iso(n.p));
-  const minX = Math.min(...pts.map(p => p[0])), maxX = Math.max(...pts.map(p => p[0]));
-  const minY = Math.min(...pts.map(p => p[1])), maxY = Math.max(...pts.map(p => p[1]));
-  const PAD = 18, s = Math.min((AREA.w - 2 * PAD) / Math.max(maxX - minX, 1), (AREA.h - 2 * PAD) / Math.max(maxY - minY, 1));
-  const ox = AREA.x + AREA.w / 2 - (minX + maxX) / 2 * s, oy = AREA.y + AREA.h / 2 - (minY + maxY) / 2 * s;
-  const P = p => { const q = iso(p); return [ox + q[0] * s, oy + q[1] * s]; };
   const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]], len2 = a => Math.hypot(a[0], a[1]);
   const unit2 = a => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };
   const along = (c, u, k) => [c[0] + u[0] * k, c[1] + u[1] * k];
-  // Paper positions. Like the issued ISOs the sheet is not to scale: a branch leg that ends free (valve + cap / continuation)
-  // is drawn at least BMIN mm long so the tee, flanges and valve stay apart; dimensions keep the true length.
-  const BMIN = 16, disp = new Map(m.nodes.map(n => [n.id, P(n.p)]));
-  for (const sg of m.segments) for (const [t, e] of [[sg.a, sg.b], [sg.b, sg.a]]) {
-    if (segsAt(m, t).length < 3 || segsAt(m, e).length !== 1) continue;
-    const a = disp.get(t), b = disp.get(e), L = len2(sub2(b, a));
-    if (L > 0.01 && L < BMIN) disp.set(e, along(a, unit2(sub2(b, a)), BMIN));
+  // Not to scale, like the issued ISOs: every dimension piece (between pipe ends, supports and valves) is drawn at least
+  // PMIN mm long so a 150 next to a 4,400 still gets its own dimension line; a branch leg that ends free (valve + cap /
+  // continuation) at least BMIN so tee, flanges and valve stay apart. Longer pieces keep their proportions and every
+  // dimension shows the true length. The layout walks the pipe from the start node with the stretched lengths, then
+  // scales to the drawing area - repeated until the shortest piece reaches PMIN on paper.
+  const PMIN = 8, BMIN = 16, PAD = 18;
+  const stopsOf = sg => { const L = segLen(m, sg);
+    return [0, L, ...m.parts.filter(p => p.seg === sg.id && (p.type === 'support' || p.type === 'valve')).map(p => p.at)]
+      .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1); };
+  const freeLeg = sg => [[sg.a, sg.b], [sg.b, sg.a]].some(([t, e]) => segsAt(m, t).length >= 3 && segsAt(m, e).length === 1);
+  const dirOf = new Map(m.segments.map(sg => [sg.id, unit2(sub2(iso(node(m, sg.b).p), iso(node(m, sg.a).p)))]));
+  let pieces, lay, s = 1, ox = 0, oy = 0;
+  for (let it = 0, mm = 0; it < 10; it++) {
+    pieces = new Map();
+    for (const sg of m.segments) {
+      const st = stopsOf(sg), cum = [0];
+      for (let i = 1; i < st.length; i++) cum.push(cum[i - 1] + Math.max(st[i] - st[i - 1], mm));
+      const tot = cum[cum.length - 1], want = mm * BMIN / PMIN;
+      if (freeLeg(sg) && tot > 0 && tot < want) for (let i = 0; i < cum.length; i++) cum[i] *= want / tot;
+      pieces.set(sg.id, { st, cum });
+    }
+    lay = new Map();
+    for (const n0 of m.nodes) {   // walk each connected part from its first node
+      if (lay.has(n0.id)) continue;
+      lay.set(n0.id, iso(n0.p)); const todo = [n0.id];
+      while (todo.length) { const a = todo.pop();
+        for (const sg of segsAt(m, a)) { const b = other(sg, a); if (lay.has(b)) continue;
+          const pc = pieces.get(sg.id), k = pc.cum[pc.cum.length - 1] * (sg.a === a ? 1 : -1);
+          lay.set(b, along(lay.get(a), dirOf.get(sg.id), k)); todo.push(b); } }
+    }
+    const q = [...lay.values()], minX = Math.min(...q.map(p => p[0])), maxX = Math.max(...q.map(p => p[0])), minY = Math.min(...q.map(p => p[1])), maxY = Math.max(...q.map(p => p[1]));
+    s = Math.min((AREA.w - 2 * PAD) / Math.max(maxX - minX, 1), (AREA.h - 2 * PAD) / Math.max(maxY - minY, 1));
+    ox = AREA.x + AREA.w / 2 - (minX + maxX) / 2 * s; oy = AREA.y + AREA.h / 2 - (minY + maxY) / 2 * s;
+    let shortest = Infinity;
+    for (const { cum } of pieces.values()) for (let i = 1; i < cum.length; i++) if (cum[i] - cum[i - 1] > 0) shortest = Math.min(shortest, cum[i] - cum[i - 1]);
+    if (shortest * s >= PMIN - 0.05) break;
+    mm = Math.max(mm, PMIN / s) * 1.03;
   }
+  const disp = new Map([...lay].map(([id, p]) => [id, [ox + p[0] * s, oy + p[1] * s]]));
   const NP = nid => disp.get(nid);
-  const SP = (sg, at) => { const a = NP(sg.a), b = NP(sg.b), L = segLen(m, sg), t = L ? at / L : 0; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
+  const SP = (sg, at) => {
+    const { st, cum } = pieces.get(sg.id), a = NP(sg.a);
+    let i = 0; while (i < st.length - 2 && at > st[i + 1]) i++;
+    const t = cum[i] + (st[i + 1] > st[i] ? (Math.min(Math.max(at, st[i]), st[i + 1]) - st[i]) / (st[i + 1] - st[i]) : 0) * (cum[i + 1] - cum[i]);
+    return along(a, dirOf.get(sg.id), t * s);
+  };
   // normal on the "upper" (or right, for vertical lines) side
   const sideN = u => { let n = [-u[1], u[0]]; if (n[1] > 0.05 || (Math.abs(n[1]) <= 0.05 && n[0] < 0)) n = [-n[0], -n[1]]; return n; };
   const angleOf = u => { let a = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (a > 90) a -= 180; if (a <= -90) a += 180; return a; };
@@ -257,11 +287,12 @@ function draw(m, edited) {
   // ---- dimensions: chains between segment ends, valves and supports ----
   // All lines are drawn first and every number is placed afterwards, so no number lands on a line drawn after it.
   // Each chain takes the side / offset whose dimension and extension lines cross the fewest other lines.
-  const jobs = [];
+  const jobs = [], dot2 = (a, b) => a[0] * b[0] + a[1] * b[1];
   const segCost = (a, b) => { const L = len2(sub2(b, a)); if (L < 0.01) return 0;
     const B = obb([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], unit2(sub2(b, a)), L / 2, 0.05);
     return lines.filter(l => lineHits(B, l)).length + boxes.filter(o => boxHits(B, o)).length * 3; };
   const tw = (txt, size) => textObb([0, 0], txt, size, 0, 0).hw * 2;
+  const recs = [];
   for (const sg of m.segments) {
     const L = segLen(m, sg), paper = len2(sub2(NP(sg.b), NP(sg.a)));
     // supports always split the dimension chain; valves only on pipes long enough on paper to hold the extra numbers
@@ -275,31 +306,47 @@ function draw(m, edited) {
       pieces.push({ a, b, txt: dl.toLocaleString('en-US'), plen: len2(sub2(b, a)) });
     }
     if (!pieces.length || paper < 0.01) continue;
-    const u = unit2(sub2(NP(sg.b), NP(sg.a))), n0 = sideN(u), rot = angleOf(u), long = pieces.filter(p => p.plen >= 5);
+    const u = unit2(sub2(NP(sg.b), NP(sg.a)));
+    recs.push({ sg, u, n0: sideN(u), rot: angleOf(u), pieces, long: pieces.filter(p => p.plen >= 5) });
+  }
+  // A straight run (collinear pipes joined at tees) is dimensioned on ONE side like the issued ISOs: the side / offset is
+  // chosen for the whole run - fewest crossings, and numbers that fit over their own dimension line.
+  const runOf = new Map(recs.map((r, i) => [r.sg.id, i])), parent = recs.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (const r of recs) for (const x of [r.sg.a, r.sg.b]) for (const o of segsAt(m, x)) {
+    const j = runOf.get(o.id); if (j == null || o === r.sg) continue;
+    if (Math.abs(dot2(recs[j].u, r.u)) > 0.99) parent[find(j)] = find(runOf.get(r.sg.id));
+  }
+  const groups = new Map(); recs.forEach((r, i) => { const g = find(i); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); });
+  for (const run of groups.values()) {
+    const n0 = run[0].n0;
     let best = null;
     for (const [n, d] of [[n0, 3.2], [[-n0[0], -n0[1]], 3.2], [n0, 5.6], [[-n0[0], -n0[1]], 5.6]]) {
       let k = 0;
-      for (const p of long) k += segCost(along(p.a, n, d), along(p.b, n, d)) + segCost(along(p.a, n, 0.8), along(p.a, n, d)) + segCost(along(p.b, n, 0.8), along(p.b, n, d));
+      for (const r of run) for (const p of r.long) {
+        k += segCost(along(p.a, n, d), along(p.b, n, d)) + segCost(along(p.a, n, 0.8), along(p.a, n, d)) + segCost(along(p.b, n, 0.8), along(p.b, n, d));
+        if (cost(textObb(along([(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2], n, d + 1.8), p.txt, 2.2, r.rot))) k += 2;
+      }
       if (!best || k < best.k) best = { n, d, k };
       if (k === 0) break;
     }
-    const { n, d } = best, nb = [-n[0], -n[1]];
-    for (const p of long) {   // draw first, register after, so a chain does not count its own pieces
+    const { n, d } = best;
+    for (const { u, long } of run) for (const p of long) {   // draw the whole run first, register after, so it does not count itself
       const a2 = along(p.a, n, d), b2 = along(p.b, n, d);
       out.push(`<g stroke="#000" stroke-width="0.15" fill="none">` + [[along(p.a, n, 0.8), along(p.a, n, d + 0.8)], [along(p.b, n, 0.8), along(p.b, n, d + 0.8)], [a2, b2]]
         .map(([q1, q2]) => `<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}"/>`).join('') +
         [a2, b2].map(q => { const k1 = along(along(q, u, -0.6), n, -0.6), k2 = along(along(q, u, 0.6), n, 0.6); return `<line x1="${f(k1[0])}" y1="${f(k1[1])}" x2="${f(k2[0])}" y2="${f(k2[1])}" stroke-width="0.3"/>`; }).join('') + '</g>');
     }
-    for (const p of long) { reg(along(p.a, n, 0.8), along(p.a, n, d + 0.8)); reg(along(p.b, n, 0.8), along(p.b, n, d + 0.8)); reg(along(p.a, n, d), along(p.b, n, d), 0.08);
+    for (const { u, long } of run) for (const p of long) { reg(along(p.a, n, 0.8), along(p.a, n, d + 0.8)); reg(along(p.b, n, 0.8), along(p.b, n, d + 0.8)); reg(along(p.a, n, d), along(p.b, n, d), 0.08);
       for (const q of [along(p.a, n, d), along(p.b, n, d)]) reg(along(along(q, u, -0.6), n, -0.6), along(along(q, u, 0.6), n, 0.6), 0.15); }
-    for (const p of pieces) {
-      const mid = [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2], at = (k, o, side = n) => along(along(mid, u, k), side, o);
-      if (p.plen >= 5) {
-        const s = 2.2, w = tw(p.txt, s), sh = [0, w / 2 + 1.5, -(w / 2 + 1.5), w + 3, -(w + 3)];
-        jobs.push({ cands: [...sh.map(k => at(k, d + 1.8)), ...sh.map(k => at(k, d + 4.4)), ...sh.slice(0, 3).map(k => at(k, 2.4, nb))], txt: p.txt, size: s, rot, anchor: at(0, d) });
+    for (const { u, rot, pieces } of run) for (const p of pieces) {
+      const mid = [(p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2], at = (k, o) => along(along(mid, u, k), n, o);
+      if (p.plen >= 5) {   // the number stays on its dimension line's side; no room there -> further out with a leader
+        const s = 2.2, w = tw(p.txt, s), sh = [0, w / 2 + 1.5, -(w / 2 + 1.5)];
+        jobs.push({ cands: [...sh.map(k => at(k, d + 1.8)), ...sh.map(k => at(k, d + 4.4))], txt: p.txt, size: s, rot, anchor: at(0, d) });
       } else {
-        const s = 1.9, w = tw(p.txt, s), sh = [0, w / 2 + 2, -(w / 2 + 2), w + 4, -(w + 4)];
-        jobs.push({ cands: [2.4, -2.4, 4.6, -4.6, 7, -7].flatMap(o => sh.map(k => at(k, o))), txt: p.txt, size: s, rot, anchor: mid });
+        const s = 1.9, w = tw(p.txt, s), sh = [0, w / 2 + 2, -(w / 2 + 2)];
+        jobs.push({ cands: [2.4, -2.4, 4.6, -4.6].flatMap(o => sh.map(k => at(k, o))), txt: p.txt, size: s, rot, anchor: mid });
       }
     }
   }
