@@ -19,14 +19,21 @@
   .toolbar button.sec { background: #fff; color: #0b5cad; border: 1px solid #ccc; font-weight: 500; }
   .toolbar a { color: #0b5cad; }
   .toolbar .hint { color: #555; }
-  #sheet { display: block; width: min(100% - 16px, 1400px); height: auto; margin: 12px auto; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  .toolbar .zoom { display: inline-flex; gap: 4px; align-items: center; }
+  .toolbar .zoom button { padding: 6px 12px; min-width: 40px; }
+  .toolbar .zoom span { min-width: 52px; text-align: center; color: #333; }
+  /* the sheet sits in its own scroll box so it can be zoomed far past the browser's zoom limit and panned by dragging */
+  #view { overflow: auto; cursor: grab; touch-action: none; }
+  #view.drag { cursor: grabbing; }
+  #sheet { display: block; margin: 12px auto; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); user-select: none; }
   #err { color: #c0392b; padding: 16px; }
   #err:empty { display: none; }
   @page { size: A3 landscape; margin: 0; }
   @media print {
     body { background: #fff; }
     .toolbar, #err { display: none; }
-    #sheet { width: 420mm; height: 297mm; margin: 0; box-shadow: none; }
+    #view { overflow: visible; height: auto !important; }
+    #sheet { width: 420mm !important; height: 297mm !important; margin: 0; box-shadow: none; }
   }
 </style>
 </head>
@@ -34,14 +41,15 @@
 <div class="toolbar">
   <button onclick="print()">🖨 PDF로 저장 / 인쇄</button>
   <button class="sec" id="b-svg">⬇ SVG 내려받기</button>
+  <span class="zoom"><button class="sec" id="z-out" title="축소">－</button><span id="z-pct">100%</span><button class="sec" id="z-in" title="확대">＋</button><button class="sec" id="z-fit">맞춤</button></span>
   <a id="b-edit">✏️ 편집</a>
   <a href="index.html">← 모델 목록</a>
   <span class="hint">인쇄 창에서 "PDF로 저장", 용지 A3 가로, 배율 100%(기본값)를 고르세요.</span>
 </div>
 <div id="err"></div>
-<svg id="sheet" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 297"></svg>
+<div id="view"><svg id="sheet" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 297"></svg></div>
 <script type="module">
-import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway, lineClass, describe, valveName } from './pipe-model.js';
+import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway, lineClass, describe, valveName, teeKind } from './pipe-model.js';
 import { loadLine } from './pipe-store.js';
 
 const $ = id => document.getElementById(id);
@@ -81,6 +89,16 @@ function draw(m, edited) {
   const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]], len2 = a => Math.hypot(a[0], a[1]);
   const unit2 = a => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };
   const along = (c, u, k) => [c[0] + u[0] * k, c[1] + u[1] * k];
+  // Paper positions. Like the issued ISOs the sheet is not to scale: a branch leg that ends free (valve + cap / continuation)
+  // is drawn at least BMIN mm long so the tee, flanges and valve stay apart; dimensions keep the true length.
+  const BMIN = 16, disp = new Map(m.nodes.map(n => [n.id, P(n.p)]));
+  for (const sg of m.segments) for (const [t, e] of [[sg.a, sg.b], [sg.b, sg.a]]) {
+    if (segsAt(m, t).length < 3 || segsAt(m, e).length !== 1) continue;
+    const a = disp.get(t), b = disp.get(e), L = len2(sub2(b, a));
+    if (L > 0.01 && L < BMIN) disp.set(e, along(a, unit2(sub2(b, a)), BMIN));
+  }
+  const NP = nid => disp.get(nid);
+  const SP = (sg, at) => { const a = NP(sg.a), b = NP(sg.b), L = segLen(m, sg), t = L ? at / L : 0; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
   // normal on the "upper" (or right, for vertical lines) side
   const sideN = u => { let n = [-u[1], u[0]]; if (n[1] > 0.05 || (Math.abs(n[1]) <= 0.05 && n[0] < 0)) n = [-n[0], -n[1]]; return n; };
   const angleOf = u => { let a = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (a > 90) a -= 180; if (a <= -90) a += 180; return a; };
@@ -107,17 +125,56 @@ function draw(m, edited) {
   // ---- pipes ----
   const sw = size => (SIZES[size].od >= 160 ? 0.9 : SIZES[size].od >= 55 ? 0.6 : 0.4);
   for (const sg of m.segments) {
-    const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p);
+    const a = NP(sg.a), b = NP(sg.b);
     out.push(`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="#000" stroke-width="${sw(sg.size)}" stroke-linecap="round"/>`);
   }
-  for (const n of m.nodes) if (segsAt(m, n.id).length >= 3) { const c = P(n.p); out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="0.9" fill="#000"/>`); }
+  // a valve symbol right next to a tee would merge with the tee body: on paper it is drawn at least VMIN mm from a tee
+  // node (symbol only - dimensions keep the true position); its flanges follow it
+  const VMIN = 6.5, FL = 2.1, isTee = nid => segsAt(m, nid).length >= 3;
+  const valveAt = (sg, v) => {
+    const a = NP(sg.a), b = NP(sg.b), u = unit2(sub2(b, a)), L = len2(sub2(b, a));
+    let c = SP(sg, v.at), moved = false;
+    const g = Math.min(VMIN, L - 3);   // short branch on paper: as far out as it allows, short of its end
+    if (isTee(sg.a) && len2(sub2(c, a)) < g) { c = along(a, u, g); moved = true; }
+    if (isTee(sg.b) && len2(sub2(c, b)) < g) { c = along(b, u, -g); moved = true; }
+    return { c, moved };
+  };
+  // paper distance from a tee node to the nearest symbol on one of its legs (valve body / its flange)
+  const nearestOnLeg = (sg, nid) => {
+    const c0 = NP(nid); let d = Infinity;
+    for (const v of m.parts) if (v.seg === sg.id && v.type === 'valve') d = Math.min(d, len2(sub2(valveAt(sg, v).c, c0)) - FL - 0.4);
+    for (const q of m.parts) if (q.seg === sg.id && q.type === 'support') d = Math.min(d, len2(sub2(SP(sg, q.at), c0)) - 1.4);
+    return d;
+  };
+
+  // ---- tees: a thick fitting body on each leg with a weld tick at its ends (so it no longer reads as a weld dot),
+  // plus one callout per tee size like the issued ISOs: 2"x3/4" R.TEE (TYP.3) ----
+  const teeKey = ss => { const sz = ss.map(x => x.size).sort((x, y) => SIZES[y].od - SIZES[x].od), a = sz[0], b = sz[sz.length - 1];
+    return { k: `${a}"x${b}"`, tag: teeKind(a === b ? a : `${a}×${b}`).tag }; };
+  const teeNodes = m.nodes.filter(n => segsAt(m, n.id).length >= 3), teeCount = {};
+  for (const n of teeNodes) { const k = teeKey(segsAt(m, n.id)).k; teeCount[k] = (teeCount[k] || 0) + 1; }
+  const teeLabelled = new Set(), teeCallouts = [];
+  for (const n of teeNodes) {
+    const c = NP(n.id), ss = segsAt(m, n.id), olet = teeKey(ss).tag === 'SOL.', small = ss.reduce((a, b) => (SIZES[b.size].od < SIZES[a.size].od ? b : a));
+    for (const sg of ss) {
+      if (olet && sg.size !== small.size) continue;   // a sockolet sits on the header: body on the branch leg only
+      const bl = Math.max(1.2, Math.min(2.6, nearestOnLeg(sg, n.id) - 0.8));   // shorter body where a valve sits close
+      const u = unit2(sub2(NP(other(sg, n.id)), c)), e = along(c, u, bl), nn = [-u[1], u[0]];
+      out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(e[0])}" y2="${f(e[1])}" stroke="#000" stroke-width="${f(Math.min(sw(sg.size) * 2.6, 1.5))}" stroke-linecap="butt"/>`);
+      const t1 = along(e, nn, 1.3), t2 = along(e, nn, -1.3);
+      out.push(`<line x1="${f(t1[0])}" y1="${f(t1[1])}" x2="${f(t2[0])}" y2="${f(t2[1])}" stroke="#000" stroke-width="0.3"/>`);
+    }
+    boxes.push([c[0] - 3, c[1] - 3, c[0] + 3, c[1] + 3]);
+    const { k, tag } = teeKey(ss); if (teeLabelled.has(k)) continue; teeLabelled.add(k);
+    teeCallouts.push({ c, txt: `${k} ${tag}${teeCount[k] > 1 ? ` (TYP.${teeCount[k]})` : ''}` });
+  }
 
   // ---- part symbols ----
   for (const p of m.parts) {
     if (p.seg) {
       const sg = seg(m, p.seg); if (!sg) continue;
-      const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p), u = unit2(sub2(b, a)), n = [-u[1], u[0]];
-      let c = P(pointOnSeg(m, sg, p.at));
+      const a = NP(sg.a), b = NP(sg.b), u = unit2(sub2(b, a)), n = [-u[1], u[0]];
+      let c = p.type === 'valve' ? valveAt(sg, p).c : SP(sg, p.at);
       if (p.type === 'valve') {
         const t = (k1, k2) => along(along(c, u, k1), n, k2);
         const tri = (sg2) => [c, t(1.8 * sg2, 1.3), t(1.8 * sg2, -1.3)].map(q => q.map(f).join(',')).join(' ');
@@ -127,7 +184,7 @@ function draw(m, edited) {
         boxes.push([c[0] - 2.2, c[1] - 2.2, c[0] + 2.2, c[1] + 2.2]);
       } else if (p.type === 'flange') {
         const v = m.parts.find(q => q.type === 'valve' && q.seg === p.seg && Math.abs(q.at - p.at) < SIZES[sg.size].vl);
-        if (v) { const vc = P(pointOnSeg(m, sg, v.at)), d = len2(sub2(c, vc)); if (d < 2.1) c = along(vc, p.at < v.at ? [-u[0], -u[1]] : u, 2.1); }
+        if (v) { const { c: vc, moved } = valveAt(sg, v), d = len2(sub2(c, vc)); if (d < FL || moved) c = along(vc, p.at < v.at ? [-u[0], -u[1]] : u, FL); }
         const q1 = along(c, n, 1.5), q2 = along(c, n, -1.5);
         out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.45"/>`);
       } else if (p.type === 'support') {
@@ -136,7 +193,7 @@ function draw(m, edited) {
       }
     } else if (p.node) {
       const ss = segsAt(m, p.node); if (!ss.length) continue;
-      const c = P(node(m, p.node).p), o = P(node(m, other(ss[0], p.node)).p), u = unit2(sub2(c, o)), n = [-u[1], u[0]];
+      const c = NP(p.node), o = NP(other(ss[0], p.node)), u = unit2(sub2(c, o)), n = [-u[1], u[0]];
       const ln = (cc, k, w) => { const q1 = along(cc, n, k), q2 = along(cc, n, -k); out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="${w}"/>`); };
       if (p.type === 'cap') { const cc = along(c, u, 0.3); out.push(`<path d="M ${f(along(cc, n, 1.1)[0])} ${f(along(cc, n, 1.1)[1])} A 1.1 1.1 0 0 1 ${f(along(cc, n, -1.1)[0])} ${f(along(cc, n, -1.1)[1])}" fill="none" stroke="#000" stroke-width="0.4" transform="rotate(0)"/>`); ln(c, 1.1, 0.4); }
       else if (p.type === 'blind') { ln(c, 1.5, 0.45); ln(along(c, u, 0.8), 1.5, 0.8); }
@@ -145,12 +202,12 @@ function draw(m, edited) {
 
   // ---- dimensions: chains between segment ends, valves and supports ----
   for (const sg of m.segments) {
-    const L = segLen(m, sg), paper = len2(sub2(P(node(m, sg.b).p), P(node(m, sg.a).p)));
+    const L = segLen(m, sg), paper = len2(sub2(NP(sg.b), NP(sg.a)));
     // supports always split the dimension chain; valves only on pipes long enough on paper to hold the extra numbers
     const stops = [0, L, ...m.parts.filter(p => p.seg === sg.id && (p.type === 'support' || (p.type === 'valve' && paper >= 30))).map(p => p.at)]
       .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1);
     for (let i = 0; i + 1 < stops.length; i++) {
-      const t0 = stops[i], t1 = stops[i + 1], a = P(pointOnSeg(m, sg, t0)), b = P(pointOnSeg(m, sg, t1));
+      const t0 = stops[i], t1 = stops[i + 1], a = SP(sg, t0), b = SP(sg, t1);
       // round the positions, not the pieces, so a chain still adds up to the rounded pipe length
       const dl = r10(t1) - r10(t0); if (dl <= 0) continue;
       const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = dl.toLocaleString('en-US'), rot = angleOf(u);
@@ -176,17 +233,26 @@ function draw(m, edited) {
   for (const n of m.nodes) if (segsAt(m, n.id).length === 1) elNodes.add(n.id);
   for (const nid of elNodes) {
     const n = node(m, nid); if (!n) continue;
-    const c = P(n.p), txt = `EL+${fmt(n.p[2])}`;
+    const c = NP(n.id), txt = `EL+${fmt(n.p[2])}`;
     placeText([[c[0] + 9, c[1] + 2.2], [c[0] - 9, c[1] + 2.2], [c[0] + 9, c[1] - 2.2], [c[0] - 9, c[1] - 2.2], [c[0] + 9, c[1] + 5]], txt, 2, 0, 'fill="#333"');
   }
   for (const sg of m.segments) if (sg.note) {
     const ends = [sg.a, sg.b].filter(x => segsAt(m, x).length === 1);
-    const c = P(node(m, ends[0] || sg.b).p);
+    const c = NP(ends[0] || sg.b);
     placeText([[c[0], c[1] - 3], [c[0], c[1] - 6.5], [c[0] - 12, c[1] - 3], [c[0] + 12, c[1] - 3], [c[0] - 12, c[1] - 6.5]], sg.note.replace('→', 'TO'), 2.2, 0, 'font-weight="600"');
   }
   if (m.nodes.length) {
-    const n0 = m.nodes[0], c = P(n0.p);
+    const n0 = m.nodes[0], c = NP(n0.id);
     placeText([[c[0] - 14, c[1] - 3], [c[0] - 14, c[1] + 3], [c[0] + 14, c[1] - 6]], `시작 E${fmt(n0.p[0])} N${fmt(n0.p[1])}`, 2, 0, 'fill="#333"');
+  }
+
+  // tee callouts with a leader, placed after the dimensions so they keep clear of them
+  for (const t of teeCallouts) {
+    const c = t.c, cands = [[-16, -9], [16, -9], [-16, 9], [16, 9], [-22, -15], [22, -15], [0, -14], [0, 14]].map(d => [c[0] + d[0], c[1] + d[1]]);
+    const p = placeText(cands, t.txt, 2.2, 0, 'font-weight="600"');
+    const half = t.txt.length * 2.2 * 0.29, ex = p[0] + (c[0] < p[0] ? -half : half);   // leader ends at the text's near side
+    out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(ex)}" y2="${f(p[1])}" stroke="#000" stroke-width="0.18"/>`);
+    out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="0.35" fill="#000"/>`);
   }
 
   // ---- north arrow ----
@@ -206,7 +272,7 @@ function draw(m, edited) {
   const b = bom(m), rows = [], cls = lineClass(m), D = (item, size) => describe(cls, item, size) || '-';
   for (const [k, v] of Object.entries(b.pipe)) rows.push(['파이프', `${k}"`, `${(v / 1000).toFixed(2)} m`, D('pipe', k)]);
   for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${a}°${['45', '90'].includes(a) ? ' LR' : ' (비규격)'}`, `${sz}"`, `${v} EA`, D('elbow', sz)]); }
-  for (const [k, v] of Object.entries(b.tees)) rows.push([k.includes('×') ? '레듀싱 티' : '티', `${k}"`, `${v} EA`, D('tee', k)]);
+  for (const [k, v] of Object.entries(b.tees)) rows.push([teeKind(k).name, `${k}"`, `${v} EA`, D('tee', k)]);
   for (const t of ['valve', 'flange', 'blind', 'cap']) for (const [k, v] of Object.entries(b[t])) rows.push([t === 'valve' && cls ? valveName(cls) : PART_NAMES[t], `${k}"`, `${v} EA`, D(t, k)]);
   if (b.support) rows.push(['서포트', '-', `${b.support} EA`, '-']);
   // item | size | qty | description (piping-class wording; '-' when the line number carries no known class)
@@ -229,7 +295,11 @@ function draw(m, edited) {
   sym('플랜지', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/>`);
   sym('블라인드 플랜지 / 캡 (배관 끝)', `<line x1="-3.5" y1="0" x2="0" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/><line x1="0.8" y1="-1.5" x2="0.8" y2="1.5" stroke="#000" stroke-width="0.8"/>`);
   sym('서포트', `<line x1="-3.5" y1="-0.7" x2="3.5" y2="-0.7" stroke="#000" stroke-width="0.4"/><polygon points="0,0 -1.3,2.2 1.3,2.2" fill="#000"/>`);
-  sym('분기 (티)', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="0" x2="0" y2="-2.5" stroke="#000" stroke-width="0.4"/><circle r="0.9" fill="#000"/>`);
+  sym('소켓올렛 (SOL.)', `<line x1="-4" y1="0" x2="4" y2="0" stroke="#000" stroke-width="0.6"/><line x1="0" y1="0" x2="0" y2="-3.2" stroke="#000" stroke-width="0.4"/>` +
+    `<line x1="0" y1="0" x2="0" y2="-2.2" stroke="#000" stroke-width="1.1"/><line x1="-1" y1="-2.2" x2="1" y2="-2.2" stroke="#000" stroke-width="0.3"/>`);
+  sym('티 / 레듀싱 티 (R.TEE)', `<line x1="-4" y1="0" x2="4" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="0" x2="0" y2="-3.2" stroke="#000" stroke-width="0.4"/>` +
+    `<line x1="-2.2" y1="0" x2="2.2" y2="0" stroke="#000" stroke-width="1.1"/><line x1="0" y1="0" x2="0" y2="-2.2" stroke="#000" stroke-width="1.1"/>` +
+    `<line x1="-2.2" y1="-1" x2="-2.2" y2="1" stroke="#000" stroke-width="0.3"/><line x1="2.2" y1="-1" x2="2.2" y2="1" stroke="#000" stroke-width="0.3"/><line x1="-1" y1="-2.2" x2="1" y2="-2.2" stroke="#000" stroke-width="0.3"/>`);
   const warn = warnings(m);
   if (warn.length) {
     y += 1; T(COLX, y, '확인 필요', 3, 'font-weight="700" fill="#b00"'); y += 4.5;
@@ -264,8 +334,47 @@ function wrap(text, n) {
   if (cur) out.push(cur); return out;
 }
 
+// ---- zoom / pan: wheel or +/- zooms around the pointer, drag pans, two fingers pinch (1 = whole sheet fits) ----
+{
+  const view = $('view'), sheet = $('sheet'), tb = document.querySelector('.toolbar');
+  let k = 1, base = 1;
+  const MIN = 0.5, MAX = 25;
+  const fit = () => { view.style.height = `${innerHeight - tb.offsetHeight}px`; base = Math.max(200, Math.min(view.clientWidth - 24, (view.clientHeight - 24) * 420 / 297)); };
+  const apply = () => { sheet.style.width = `${base * k}px`; sheet.style.height = `${base * k * 297 / 420}px`; $('z-pct').textContent = `${Math.round(k * 100)}%`; };
+  // zoom by factor f keeping the sheet point under (cx, cy) (view coordinates) in place
+  const zoomAt = (f, cx = view.clientWidth / 2, cy = view.clientHeight / 2) => {
+    const k2 = Math.min(MAX, Math.max(MIN, k * f)); if (k2 === k) return;
+    const r = sheet.getBoundingClientRect(), vr = view.getBoundingClientRect();
+    const fx = (cx + vr.left - r.left) / r.width, fy = (cy + vr.top - r.top) / r.height;
+    k = k2; apply();
+    const r2 = sheet.getBoundingClientRect();
+    view.scrollLeft += r2.left + fx * r2.width - (cx + vr.left); view.scrollTop += r2.top + fy * r2.height - (cy + vr.top);
+  };
+  fit(); apply();
+  addEventListener('resize', () => { fit(); apply(); });
+  $('z-in').onclick = () => zoomAt(1.5); $('z-out').onclick = () => zoomAt(1 / 1.5);
+  $('z-fit').onclick = () => { k = 1; fit(); apply(); view.scrollTo(0, 0); };
+  view.addEventListener('wheel', e => { e.preventDefault(); const vr = view.getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - vr.left, e.clientY - vr.top); }, { passive: false });
+  const pts = new Map(); let pinch = 0;
+  view.addEventListener('pointerdown', e => { view.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); view.classList.add('drag'); });
+  view.addEventListener('pointermove', e => {
+    const old = pts.get(e.pointerId); if (!old) return;
+    const now = [e.clientX, e.clientY];
+    if (pts.size === 1) { view.scrollLeft -= now[0] - old[0]; view.scrollTop -= now[1] - old[1]; }
+    pts.set(e.pointerId, now);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), vr = view.getBoundingClientRect();
+      if (pinch) zoomAt(d / pinch, (a[0] + b[0]) / 2 - vr.left, (a[1] + b[1]) / 2 - vr.top);
+      pinch = d;
+    }
+  });
+  const up = e => { pts.delete(e.pointerId); pinch = 0; if (!pts.size) view.classList.remove('drag'); };
+  view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+}
+
 $('b-svg').onclick = () => {
-  const src = '<?xml version="1.0" encoding="UTF-8"?>\n' + $('sheet').outerHTML.replace('<svg ', '<svg width="420mm" height="297mm" ');
+  const c = $('sheet').cloneNode(true); c.removeAttribute('style');   // drop the on-screen zoom size
+  const src = '<?xml version="1.0" encoding="UTF-8"?>\n' + c.outerHTML.replace('<svg ', '<svg width="420mm" height="297mm" ');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
   a.download = `${id}-iso.svg`; document.body.appendChild(a); a.click(); a.remove();

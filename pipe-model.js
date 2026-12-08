@@ -213,8 +213,17 @@ export function describe(cls, item, size) {
   const small = od <= SIZES['1-1/2'].od + 0.1;
   if (item === 'valve') return od >= SIZES['1-1/2'].od - 0.1 ? c.valve : c.small.valve;
   if (item === 'blind' || item === 'cap') return c[item];
+  if (item === 'tee' && teeKind(size).kind === 'olet') return c.small.fit;   // sockolet: CL3000 SW forged
   const k = item === 'elbow' || item === 'tee' ? 'fit' : item;
   return small ? c.small[k] : c[k];
+}
+// Branch fitting from a tee key ('2', '6×2', '6×3/4'): a 3/4" or smaller branch off a 2-1/2" or larger header is a
+// sockolet (issued ISOs: 6"x3/4" SOL.; skid spools: 3"x3/4", 3"x1/2"), a smaller branch otherwise a reducing tee.
+export function teeKind(key) {
+  const [a, b = a] = String(key).split('×');
+  if (a === b) return { kind: 'tee', name: '티', tag: 'TEE' };
+  if (SIZES[a].od >= 73 && SIZES[b].od <= SIZES['3/4'].od + 0.1) return { kind: 'olet', name: '소켓올렛', tag: 'SOL.' };
+  return { kind: 'rtee', name: '레듀싱 티', tag: 'R.TEE' };
 }
 export const valveName = cls => (CLASS_SPEC[cls] && CLASS_SPEC[cls].ball ? '볼 밸브' : '게이트 밸브');
 
