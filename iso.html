@@ -41,7 +41,7 @@
 <div id="err"></div>
 <svg id="sheet" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 297"></svg>
 <script type="module">
-import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway } from './pipe-model.js';
+import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway, lineClass, describe, valveName } from './pipe-model.js';
 import { loadLine } from './pipe-store.js';
 
 const $ = id => document.getElementById(id);
@@ -57,7 +57,9 @@ function draw(m, edited) {
   const svg = $('sheet'), out = [];
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const f = v => (Math.round(v * 100) / 100).toString();
-  const fmt = v => Math.round(v).toLocaleString('en-US');
+  // every length on the sheet is written in whole 10 mm - never a units digit (shop rule)
+  const r10 = v => Math.round(v / 10) * 10;
+  const fmt = v => r10(v).toLocaleString('en-US');
   const FONT = 'font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"';
   document.title = `${m.name} 아이소 도면`;
 
@@ -149,7 +151,9 @@ function draw(m, edited) {
       .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1);
     for (let i = 0; i + 1 < stops.length; i++) {
       const t0 = stops[i], t1 = stops[i + 1], a = P(pointOnSeg(m, sg, t0)), b = P(pointOnSeg(m, sg, t1));
-      const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = fmt(t1 - t0), rot = angleOf(u);
+      // round the positions, not the pieces, so a chain still adds up to the rounded pipe length
+      const dl = r10(t1) - r10(t0); if (dl <= 0) continue;
+      const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = dl.toLocaleString('en-US'), rot = angleOf(u);
       const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       if (plen >= 5) {
         const d = 3.2, a2 = along(a, n, d), b2 = along(b, n, d);
@@ -199,19 +203,22 @@ function draw(m, edited) {
   let y = 16;
   const T = (x, yy, txt, size = 2.6, extra = '') => out.push(`<text x="${f(x)}" y="${f(yy)}" font-size="${size}" ${FONT} ${extra}>${esc(txt)}</text>`);
   T(COLX, y, '자재표 (BOM)', 3.4, 'font-weight="700"'); y += 3;
-  const b = bom(m), rows = [];
-  for (const [k, v] of Object.entries(b.pipe)) rows.push(['파이프', `${k}"`, `${(v / 1000).toFixed(2)} m`]);
-  for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${a}°${['45', '90'].includes(a) ? ' LR' : ' (비규격)'}`, `${sz}"`, `${v} EA`]); }
-  for (const [k, v] of Object.entries(b.tees)) rows.push(['티', `${k}"`, `${v} EA`]);
-  for (const t of ['valve', 'flange', 'blind', 'cap']) for (const [k, v] of Object.entries(b[t])) rows.push([PART_NAMES[t], `${k}"`, `${v} EA`]);
-  if (b.support) rows.push(['서포트', '-', `${b.support} EA`]);
-  const RH = 4.4, cx = [COLX, COLX + 50, COLX + 72];
+  const b = bom(m), rows = [], cls = lineClass(m), D = (item, size) => describe(cls, item, size) || '-';
+  for (const [k, v] of Object.entries(b.pipe)) rows.push(['파이프', `${k}"`, `${(v / 1000).toFixed(2)} m`, D('pipe', k)]);
+  for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${a}°${['45', '90'].includes(a) ? ' LR' : ' (비규격)'}`, `${sz}"`, `${v} EA`, D('elbow', sz)]); }
+  for (const [k, v] of Object.entries(b.tees)) rows.push([k.includes('×') ? '레듀싱 티' : '티', `${k}"`, `${v} EA`, D('tee', k)]);
+  for (const t of ['valve', 'flange', 'blind', 'cap']) for (const [k, v] of Object.entries(b[t])) rows.push([t === 'valve' && cls ? valveName(cls) : PART_NAMES[t], `${k}"`, `${v} EA`, D(t, k)]);
+  if (b.support) rows.push(['서포트', '-', `${b.support} EA`, '-']);
+  // item | size | qty | description (piping-class wording; '-' when the line number carries no known class)
+  const RH = 4.4, cx = [COLX, COLX + 21, COLX + 33, COLX + 46];
   out.push(`<rect x="${COLX - 1}" y="${y}" width="${COLW}" height="${RH * (rows.length + 1)}" fill="none" stroke="#000" stroke-width="0.25"/>`);
-  T(cx[0], y + 3.1, '품목', 2.4, 'font-weight="700"'); T(cx[1], y + 3.1, '규격', 2.4, 'font-weight="700"'); T(cx[2], y + 3.1, '수량', 2.4, 'font-weight="700"');
+  for (const x of cx.slice(1)) out.push(`<line x1="${x - 1}" y1="${y}" x2="${x - 1}" y2="${f(y + RH * (rows.length + 1))}" stroke="#000" stroke-width="0.15"/>`);
+  ['품목', '규격', '수량', `설명${cls ? ` (${cls})` : ''}`].forEach((h, i) => T(cx[i], y + 3.1, h, 2.2, 'font-weight="700"'));
   rows.forEach((r, i) => {
     const yy = y + RH * (i + 1);
     out.push(`<line x1="${COLX - 1}" y1="${f(yy)}" x2="${COLX - 1 + COLW}" y2="${f(yy)}" stroke="#000" stroke-width="0.15"/>`);
-    T(cx[0], yy + 3.1, r[0], 2.4); T(cx[1], yy + 3.1, r[1], 2.4); T(cx[2], yy + 3.1, r[2], 2.4);
+    T(cx[0], yy + 3.1, r[0], 2.1); T(cx[1], yy + 3.1, r[1], 2.1); T(cx[2], yy + 3.1, r[2], 2.1);
+    T(cx[3], yy + 3.1, r[3], r[3].length > 30 ? 1.5 : 1.7);
   });
   y += RH * (rows.length + 1) + 3;
   if (m.bomPipeM) { T(COLX, y + 2, `참고: 원본 도면 BOM 메인 파이프 ${m.bomPipeM} m`, 2.3, 'fill="#333"'); y += 5; }
@@ -226,7 +233,7 @@ function draw(m, edited) {
   const warn = warnings(m);
   if (warn.length) {
     y += 1; T(COLX, y, '확인 필요', 3, 'font-weight="700" fill="#b00"'); y += 4.5;
-    for (const w of warn.slice(0, 8)) { T(COLX, y, '⚠ ' + w.text, 2.2, 'fill="#b00"'); y += 3.6; }
+    for (const w of warn.slice(0, 8)) { T(COLX, y, '⚠ ' + w.text.replace(/(\d+(?:\.\d+)?) mm/g, (_, v) => `${fmt(+v)} mm`), 2.2, 'fill="#b00"'); y += 3.6; }
     if (warn.length > 8) { T(COLX, y, `… 외 ${warn.length - 8}건`, 2.2, 'fill="#b00"'); y += 3.6; }
   }
   const notes = (m.notes || []).slice(0, 4);
@@ -244,7 +251,7 @@ function draw(m, edited) {
   const state = m.source === 'local' ? '현장/편집기에서 그린 라인' : edited ? '원본 도면을 수정한 버전' : '원본 도면 판독 모델';
   T(COLX + 1, TB + 27.5, `상태: ${state}`, 2.5);
   const today = new Date(), d = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  T(COLX + 1, TB + 36, `작성일 ${d} · 축척 없음 (치수 mm, EL은 배관 중심)`, 2.2);
+  T(COLX + 1, TB + 36, `작성일 ${d} · 축척 없음 (치수 mm, 10 mm 단위, EL은 배관 중심)`, 2.2);
   T(COLX + 1, TB + 41.5, 'KGI Pipe Simulator 자동 작성 · 현장 확인용 (승인 도면 아님)', 2.1, 'fill="#555"');
 
   if (!m.segments.length) T(AREA.x + 20, AREA.y + 40, '배관이 없습니다. 편집기에서 배관을 그려 주세요.', 5);

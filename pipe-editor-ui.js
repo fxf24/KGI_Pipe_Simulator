@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import {
   SIZES, SIZE_LIST, PART_NAMES, PRESET_DIRS, DIR_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle,
-  dirFromAngles, anglesOf, warnings, bom, len, sub,
+  dirFromAngles, anglesOf, warnings, bom, len, sub, lineClass, describe, valveName,
 } from './pipe-model.js';
 import * as E from './pipe-edit.js';
 import { P } from './pipe-geom.js';
@@ -286,14 +286,15 @@ export class PipeEditor {
   }
 
   _bomHtml() {
-    const b = bom(this.m), rows = [];
-    for (const [k, v] of Object.entries(b.pipe)) rows.push([`배관 ${k}"`, `${(v / 1000).toFixed(2)} m`]);
-    for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${sz}" ${a}°`, v]); }
-    for (const [k, v] of Object.entries(b.tees)) rows.push([`티 ${k}"`, v]);
-    for (const t of ['valve', 'flange', 'cap', 'blind']) for (const [k, v] of Object.entries(b[t])) rows.push([`${PART_NAMES[t]} ${k}"`, v]);
-    if (b.support) rows.push(['서포트', b.support]);
+    const b = bom(this.m), rows = [], cls = lineClass(this.m), D = (item, size) => describe(cls, item, size);
+    for (const [k, v] of Object.entries(b.pipe)) rows.push([`배관 ${k}"`, `${(v / 1000).toFixed(2)} m`, D('pipe', k)]);
+    for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${sz}" ${a}°`, v, D('elbow', sz)]); }
+    for (const [k, v] of Object.entries(b.tees)) rows.push([`${k.includes('×') ? '레듀싱 티' : '티'} ${k}"`, v, D('tee', k)]);
+    for (const t of ['valve', 'flange', 'cap', 'blind']) for (const [k, v] of Object.entries(b[t])) rows.push([`${t === 'valve' && cls ? valveName(cls) : PART_NAMES[t]} ${k}"`, v, D(t, k)]);
+    if (b.support) rows.push(['서포트', b.support, '']);
     const cmp = this.m.bomPipeM ? `<div style="font-size:12px;color:#a9b1bb">도면 BOM 메인 배관: ${this.m.bomPipeM} m</div>` : '';
-    return `<table>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table>${cmp}`;
+    const head = cls ? `<div style="font-size:12px;color:#a9b1bb">배관 등급 ${cls}</div>` : '';
+    return `${head}<table>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td style="font-size:11px;color:#a9b1bb">${esc(r[2] || '')}</td></tr>`).join('')}</table>${cmp}`;
   }
 
   _input(e) {

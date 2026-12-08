@@ -1,5 +1,5 @@
 // Where line models come from: an edited copy saved on this device (localStorage), else the published drawing line.
-import { fromHeader, simplify } from './pipe-model.js';
+import { fromHeader, simplify, snapModel } from './pipe-model.js';
 
 const KEY = 'kgi-line:';
 const safe = f => { try { return f(); } catch { return null; } };
@@ -18,7 +18,7 @@ export const isEdited = id => !!safe(() => localStorage.getItem(KEY + id));
 // { model, edited }
 export async function loadLine(id) {
   const saved = loadSaved(id);
-  if (saved && saved.format === 1) return { model: saved, edited: true };
+  if (saved && saved.format === 1) return { model: snapModel(saved), edited: true };   // older saves: onto the 10 mm grid
   return { model: await loadOriginal(id), edited: false };
 }
 
@@ -58,5 +58,5 @@ export async function readLineFile(file) {
   const m = JSON.parse(await file.text());
   if (m.format !== 1 || !Array.isArray(m.nodes) || !Array.isArray(m.segments) || !Array.isArray(m.parts) || !m.id)
     throw new Error('배관 파일 형식이 아닙니다.');
-  return simplify(m);
+  return simplify(snapModel(m));
 }

@@ -33,6 +33,18 @@ export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export const len = a => Math.hypot(a[0], a[1], a[2]);
 export const norm = a => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 export const round1 = a => a.map(v => Math.round(v * 10) / 10);
+// Design grid: pipe cannot be cut to the millimetre, so every node coordinate and every dimensioned part position
+// (valve, support, branch) is a whole 10 mm. Centre-to-centre dimensions and elevations then never carry a units digit.
+// Flanges are not snapped: they sit at a fixed face-to-face offset from their valve.
+export const GRID = 10;
+export const snap = v => Math.round(v / GRID) * GRID;
+export const snap3 = p => p.map(snap);
+// Puts an existing (saved / imported) model on the grid.
+export function snapModel(m) {
+  for (const n of m.nodes) n.p = snap3(n.p);
+  for (const p of m.parts) if (p.seg && p.type !== 'flange') p.at = snap(p.at);
+  return m;
+}
 
 // Direction from plan angle (degrees from East toward North) and slope (degrees, + up).
 export function dirFromAngles(az, slope = 0) {
@@ -67,16 +79,20 @@ export function newModel(meta = {}) {
     size: meta.size || '2', seq: 0, nodes: [], segments: [], parts: [], refPoints: meta.refPoints || [], markers: meta.markers || [],
     notes: meta.notes || [], source: meta.source || 'local' };
 }
-export function addNode(m, p) { const n = { id: nextId(m, 'n'), p: round1(p) }; m.nodes.push(n); return n.id; }
+export function addNode(m, p) { const n = { id: nextId(m, 'n'), p: snap3(p) }; m.nodes.push(n); return n.id; }
 export function addSeg(m, a, b, size, note) {
   const s = { id: nextId(m, 's'), a, b, size: size || m.size }; if (note) s.note = note;
   m.segments.push(s); return s.id;
 }
-export function addPart(m, part) { const p = { id: nextId(m, 'p'), ...part }; m.parts.push(p); return p.id; }
+export function addPart(m, part) {
+  const p = { id: nextId(m, 'p'), ...part }; if (p.seg && p.type !== 'flange') p.at = snap(p.at);
+  m.parts.push(p); return p.id;
+}
 
 // Splits a segment at distance 'at' from node a; returns the new node id. Parts move to the half they lie on.
 export function splitSeg(m, sid, at) {
   const s = seg(m, sid), L = segLen(m, s);
+  at = snap(at);
   if (at <= 0.5) return s.a;
   if (at >= L - 0.5) return s.b;
   const nid = addNode(m, pointOnSeg(m, s, at));
@@ -172,6 +188,36 @@ export function bom(m) {
   return { pipe, elbows, tees, ...count };
 }
 
+// ---------- BOM description per piping class (the line number's last field, e.g. 6"-CWS-00001-A1C) ----------
+// Standard ASME / ASTM wording as written in the issued ISO bills of material. 1-1/2" and smaller fittings are
+// socket-weld CL3000; valves of 1-1/2" and up are flanged.
+const GALV = '/GALVANIZED';
+const CS_SMALL = { pipe: 'SCH80 PE SMLS A106-B', fit: 'CL3000 SW A105', flange: 'ASME150 RF SW A105', valve: 'API800 SW BB-OSY A105 13CR-HFS' };
+export const CLASS_SPEC = {
+  A1C: { pipe: 'SCH STD BE ERW A53-B', fit: 'SCH STD BW SMLS A234-WPB', flange: 'ASME150 RF SO A105', blind: 'ASME150 RF A105', cap: "CL3000 SCR'D A105",
+    valve: 'ASME150 RF BB-OSY A216-WCB 13CR-HFS', small: CS_SMALL },
+  A2C: { pipe: 'SCH80 BE SMLS A106-B', fit: 'SCH80 BW SMLS A234-WPB', flange: 'ASME150 RF WN SCH80 A105', blind: 'ASME150 RF A105', cap: "CL3000 SCR'D A105",
+    valve: 'ASME150 RF BB-OSY A216-WCB 13CR-HFS', small: CS_SMALL },
+  A3C: { pipe: 'SCH STD BE ERW A53-B' + GALV, fit: 'SCH STD BW SMLS A234-WPB' + GALV, flange: 'ASME150 RF WN SCH STD A105' + GALV, blind: 'ASME150 RF A105' + GALV,
+    cap: "CL3000 SCR'D A105" + GALV, valve: 'ASME150 RF BB-OSY A216-WCB 13CR-HFS',
+    small: { pipe: 'SCH80 PE SMLS A106-B' + GALV, fit: 'CL3000 SW A105' + GALV, flange: 'ASME150 RF SW A105' + GALV, valve: CS_SMALL.valve } },
+  A1S: { pipe: 'SCH40S PE EFW A312-TP304', fit: 'CL3000 SW A182-F304', flange: 'ASME150 RF SW A182-F304', blind: 'ASME150 RF A182-F304', cap: "CL3000 SCR'D A182-F304",
+    valve: 'ASME150 RF FULL BORE A351-CF8 TYPE304/PTFE', ball: true,
+    small: { pipe: 'SCH40S PE EFW A312-TP304', fit: 'CL3000 SW A182-F304', flange: 'ASME150 RF SW A182-F304', valve: 'API800 SW FULL BORE A182-F304 TYPE304/PTFE' } },
+};
+export const lineClass = m => { const k = (/-([A-Z]\d[A-Z])(?:-|$)/.exec(m.name || '') || [])[1]; return CLASS_SPEC[k] ? k : null; };
+// item: 'pipe' | 'elbow' | 'tee' | 'valve' | 'flange' | 'blind' | 'cap' | 'support'; size: '2', '3/4' or '6×2' (tees: header size first)
+export function describe(cls, item, size) {
+  const c = CLASS_SPEC[cls]; if (!c || item === 'support') return '';
+  const main = String(size).split('×')[0], od = (SIZES[main] || {}).od || 0;
+  const small = od <= SIZES['1-1/2'].od + 0.1;
+  if (item === 'valve') return od >= SIZES['1-1/2'].od - 0.1 ? c.valve : c.small.valve;
+  if (item === 'blind' || item === 'cap') return c[item];
+  const k = item === 'elbow' || item === 'tee' ? 'fit' : item;
+  return small ? c.small[k] : c[k];
+}
+export const valveName = cls => (CLASS_SPEC[cls] && CLASS_SPEC[cls].ball ? '볼 밸브' : '게이트 밸브');
+
 // ---------- drawing-order header (lines/<id>.json) -> graph; mirrors Build-Header in tools/build-line.ps1 ----------
 export function fromHeader(line, meta) {
   const h = line.header;
@@ -203,9 +249,10 @@ export function fromHeader(line, meta) {
       const f1 = r + 250, L = f1 + 2 * BS.ft + BS.vl + 400;
       const top = addNode(m, add(cur, UP, L));
       const st = addSeg(m, last, top, bsName, label ? `→ ${label}` : undefined);
-      addPart(m, { type: 'flange', seg: st, at: f1 + BS.ft / 2 });
-      addPart(m, { type: 'valve', seg: st, at: f1 + BS.ft + BS.vl / 2, stem: [0, 1, 0] });
-      addPart(m, { type: 'flange', seg: st, at: f1 + 1.5 * BS.ft + BS.vl });
+      const va = snap(f1 + BS.ft + BS.vl / 2), off = BS.vl / 2 + BS.ft / 2;   // valve on the grid, flanges follow it
+      addPart(m, { type: 'flange', seg: st, at: va - off });
+      addPart(m, { type: 'valve', seg: st, at: va, stem: [0, 1, 0] });
+      addPart(m, { type: 'flange', seg: st, at: va + off });
     } else if (x.mark && x.mark !== 'end') throw new Error(`Unknown mark ${x.mark}`);
   }
   step(UP, -1000);   // end: elbow down, 1 m stub towards the continuation sheet

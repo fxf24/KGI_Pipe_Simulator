@@ -1,7 +1,7 @@
 // Edit operations on a pipe-model.js graph. Each returns what should be selected afterwards ({ node } / { seg } / { part }).
 // They throw an Error with a Korean message when the edit isn't possible.
 import {
-  SIZES, node, seg, segsAt, other, segLen, segDir, dirAway, add, sub, len, norm, dot, round1,
+  SIZES, node, seg, segsAt, other, segLen, segDir, dirAway, add, sub, len, norm, dot, snap, snap3,
   addNode, addSeg, addPart, splitSeg, mergeAt, newModel,
 } from './pipe-model.js';
 
@@ -12,6 +12,7 @@ const sizeAt = (m, nid) => (segsAt(m, nid)[0] || { size: m.size }).size;
 export function extend(m, nid, dir, L, size) {
   need(node(m, nid), '배관 끝(점)을 먼저 고르세요.');
   need(L > 0 && isFinite(L), '길이를 mm 단위 양수로 넣으세요.');
+  L = Math.max(10, snap(L));   // 10 mm grid (the end point is snapped too, in addNode)
   need(len(dir) > 0.5, '방향을 고르세요.');
   for (const s of segsAt(m, nid)) need(dot(dirAway(m, s, nid), norm(dir)) < 0.9999, '이미 그 방향으로 배관이 있습니다.');
   m.parts = m.parts.filter(p => p.node !== nid);
@@ -44,7 +45,8 @@ export function insertPart(m, sid, at, type, withFlanges = true) {
   const s = seg(m, sid); need(s, '배관을 먼저 고르세요.');
   const L = segLen(m, s);
   need(at >= 0 && at <= L, `위치는 0 ~ ${Math.round(L)} mm 사이여야 합니다.`);
-  const id = addPart(m, { type, seg: sid, at: Math.round(at * 10) / 10 });
+  if (type !== 'flange') at = Math.min(snap(at), Math.floor(L / 10) * 10);   // 10 mm grid
+  const id = addPart(m, { type, seg: sid, at });
   if (type === 'valve' && withFlanges) {
     const S = SIZES[s.size], off = S.vl / 2 + S.ft / 2;
     if (at - off >= 0) addPart(m, { type: 'flange', seg: sid, at: at - off });
@@ -57,7 +59,7 @@ export function movePart(m, pid, at) {
   const p = m.parts.find(x => x.id === pid); need(p && p.seg, '부품을 먼저 고르세요.');
   const L = segLen(m, seg(m, p.seg));
   need(at >= 0 && at <= L, `위치는 0 ~ ${Math.round(L)} mm 사이여야 합니다.`);
-  p.at = Math.round(at * 10) / 10;
+  p.at = p.type === 'flange' ? Math.round(at * 10) / 10 : Math.min(snap(at), Math.floor(L / 10) * 10);
   return { part: pid };
 }
 
@@ -71,7 +73,7 @@ export function setEnd(m, nid, type) {   // type: cap | blind | null
 // Moves a node by delta (mm); the pipes on it stretch. Parts beyond a pipe's new length are pulled back onto it.
 export function moveNode(m, nid, delta) {
   const n = node(m, nid); need(n, '점을 먼저 고르세요.');
-  n.p = round1(add(n.p, delta));
+  n.p = snap3(add(n.p, delta));
   for (const s of segsAt(m, nid)) need(segLen(m, s) >= 1, '두 점이 겹칩니다.');
   clampParts(m);
   return { node: nid };
@@ -82,6 +84,7 @@ const clampParts = m => { for (const p of m.parts) if (p.seg) p.at = Math.min(p.
 export function setSegLength(m, sid, L, keep) {
   const s = seg(m, sid); need(s, '배관을 먼저 고르세요.');
   need(L > 0 && isFinite(L), '길이를 mm 단위 양수로 넣으세요.');
+  L = Math.max(10, snap(L));   // 10 mm grid
   keep = keep || s.a;
   const moving = other(s, keep), d = dirAway(m, s, keep), delta = segLen(m, s);
   const shift = d.map(v => v * (L - delta));
@@ -95,8 +98,8 @@ export function setSegLength(m, sid, L, keep) {
     }
   }
   const nodes = seen.has(keep) ? [moving] : [...seen];   // a loop back to the fixed end: only stretch this pipe
-  for (const id of nodes) { const n = node(m, id); n.p = round1(add(n.p, shift)); }
-  if (s.a !== keep) for (const p of m.parts) if (p.seg === sid) p.at = Math.max(0, Math.round((p.at + L - delta) * 10) / 10);
+  for (const id of nodes) { const n = node(m, id); n.p = snap3(add(n.p, shift)); }
+  if (s.a !== keep) for (const p of m.parts) if (p.seg === sid) p.at = Math.max(0, p.type === 'flange' ? Math.round((p.at + L - delta) * 10) / 10 : snap(p.at + L - delta));
   clampParts(m);
   return { seg: sid };
 }
