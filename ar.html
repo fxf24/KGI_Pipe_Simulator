@@ -109,6 +109,9 @@ const knownMarkerIds = new Set(markerLine.keys());
 
 const pivot = new THREE.Group(); pivot.visible = false;
 let line, refs, model, box, refMarks;
+// box: the pipe only (never the floor reference spheres). fitBox: the box the placement uses; it is taken when
+// the model is placed or the height button is pressed and kept through edits, so editing never moves the model.
+let fitBox;
 const modelBox = o => { const b = new THREE.Box3().setFromObject(o); return b.isEmpty() ? b.set(new THREE.Vector3(), new THREE.Vector3()) : b; };
 
 // ---------- editing in AR (same panel as editor.html; edits are saved on this device) ----------
@@ -117,13 +120,15 @@ const ed = new PipeEditor({ panel: $('edit-panel'), root: pivot, onChange: onEdi
 ed.overlay.visible = false;
 function onEdited(pm) {
   line = pm;
+  const next = buildScene(pm), nb = modelBox(next);
+  if (![nb.min.x, nb.min.y, nb.min.z, nb.max.x, nb.max.y, nb.max.z].every(Number.isFinite)) {
+    showError(new Error('편집 결과 좌표가 올바르지 않아 화면에 반영하지 않았습니다. 실행 취소해 주세요.')); return;
+  }
   if (model) pivot.remove(model);
-  model = buildScene(pm); model.add(refMarks); pivot.add(model);
-  box = modelBox(model);
+  model = next; box = nb; model.add(refMarks); pivot.add(model);
   if (!pm.refPoints || pm.refPoints.length < 2)   // keep the alignment points this session used
     pm.refPoints = refs.map(r => ({ label: r.label, at: [Math.round(r.v.x * 1000), Math.round(-r.v.z * 1000), Math.round(r.v.y * 1000)] }));
   try { saveLine(pm); line.edited = true; $('title').textContent = pm.name + (pm.source === 'local' ? '' : ' (수정본)'); } catch (e) { showError(e); }
-  if (lowered) relayout();
 }
 function setEditing(on) {
   editing = on;
@@ -151,7 +156,7 @@ async function loadLine(id) {
   if (model) pivot.remove(model);
   lineId = id; line = pm; line.edited = edited; model = buildScene(pm);
   refs = refPointsOf(pm).map(p => ({ label: p.label, v: toV(p.at) }));
-  box = modelBox(model);
+  box = modelBox(model); fitBox = box.clone();
   ed.setModel(pm);
   refMarks = new THREE.Group(); // model reference points, compared against the taps in site mode
   for (const r of refs) {
@@ -243,19 +248,19 @@ function computePlacement() {
     pivot.scale.setScalar(1);
     pivot.rotation.set(0, theta, 0);
     pivot.position.copy(midR).sub(midM.clone().applyAxisAngle(UP, theta));
-    pivot.position.y = (A.y + B.y) / 2 + (lowered ? -box.min.y : 0);
+    pivot.position.y = (A.y + B.y) / 2 + (lowered ? -fitBox.min.y : 0);
     return { realDist, modelDist: md.length() };
   }
-  const sizeX = box.max.x - box.min.x, sizeZ = box.max.z - box.min.z;
+  const sizeX = fitBox.max.x - fitBox.min.x, sizeZ = fitBox.max.z - fitBox.min.z;
   const longAxis = sizeX >= sizeZ ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, -1);
   const s = realDist / Math.max(sizeX, sizeZ);
   const theta = angleXZ(d) - angleXZ(longAxis);
-  const c = box.getCenter(new THREE.Vector3()); c.y = 0;
+  const c = fitBox.getCenter(new THREE.Vector3()); c.y = 0;
   const midR = A.clone().add(B).multiplyScalar(0.5);
   pivot.scale.setScalar(s);
   pivot.rotation.set(0, theta, 0);
   pivot.position.copy(midR).sub(c.applyAxisAngle(UP, theta).multiplyScalar(s));
-  pivot.position.y = (A.y + B.y) / 2 - box.min.y * s;
+  pivot.position.y = (A.y + B.y) / 2 - fitBox.min.y * s;
   return { realDist, scale: s };
 }
 
@@ -265,6 +270,7 @@ function place() {
   const realDist = d.length();
   if (realDist < 0.05) { reset(); msg('두 점이 너무 가깝습니다. 다시 찍어 주세요.'); return; }
   if (mode === 'new') return placeNew(realDist);
+  fitBox = box.clone();
   const r = computePlacement();
   if (mode === 'site') {
     const err = (realDist - r.modelDist) * 100;
@@ -287,7 +293,7 @@ function placeNew(realDist) {
   const pm = newModel({ name: '새 라인 (현장)', source: 'local' });
   pm.refPoints = [{ label: '시작 기준점 (1번 점, 표시한 자리)', at: [0, 0, 0] }, { label: `방향 기준점 (2번 점, 1번에서 ${d} mm)`, at: [d, 0, 0] }];
   if (model) pivot.remove(model);
-  lineId = pm.id; line = pm; model = new THREE.Group(); model.add(refMarks); pivot.add(model); box = modelBox(model);
+  lineId = pm.id; line = pm; model = new THREE.Group(); box = modelBox(model); fitBox = box.clone(); model.add(refMarks); pivot.add(model);
   refs = pm.refPoints.map(p => ({ label: p.label, v: toV(p.at) }));
   computePlacement();
   history.replaceState(null, '', `ar.html?line=${encodeURIComponent(pm.id)}`);
@@ -376,7 +382,7 @@ function placeFromMarkers(announce) {
     pivot.scale.setScalar(1);
     pivot.rotation.set(0, theta, 0);
     pivot.position.copy(m.center).sub(M.clone().applyAxisAngle(UP, theta));
-    pivot.position.y = m.center.y - M.y + (lowered ? -box.min.y : 0);
+    pivot.position.y = m.center.y - M.y + (lowered ? -fitBox.min.y : 0);
     if (announce) msg(`마커 ${i + 1} 기준으로 배치 완료.` +
       (line.markers.length > 1 ? ` 긴 라인은 반대쪽 끝의 <b>마커 ${2 - i}</b>도 비추면 방향이 더 정확해집니다.` : ''));
   }
@@ -393,6 +399,7 @@ function relayout() {
 }
 $('btn-height').addEventListener('click', () => {
   lowered = !lowered;
+  fitBox = box.clone();   // lowering uses the pipe's current lowest point
   $('btn-height').textContent = lowered ? '실제 높이로' : '바닥으로 내리기';
   if (mode === 'marker') placeFromMarkers(false);
   else if (taps.length === 2) { if (mode === 'new') relayout(); else place(); }
