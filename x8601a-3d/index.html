@@ -27,7 +27,7 @@
   <label><input type="checkbox" id="t-draft" checked> AI 초안 주배관 3″·2½″ (파랑)</label>
   <label><input type="checkbox" id="t-sb" checked> AI 초안 소구경 2″ 이하 (청록)</label>
   <label><input type="checkbox" id="t-spec" checked> AI 초안 밸브 (실제 STEP 밸브 형상, 진회색)</label>
-  <label><input type="checkbox" id="t-dim"> 치수 표시 (mm, 확대하면 더 나옴)</label>
+  <label><input type="checkbox" id="t-dim"> 치수 (mm) <select id="dim-mode" style="font:inherit"><option value="all">보이는 배관 전체</option><option value="pick">클릭한 배관만</option></select></label>
   <label><input type="checkbox" id="t-real"> 실제 PSV·PRV 위치 (노랑 링) + 차이 선</label>
   <label><input type="checkbox" id="t-ck" checked> 시공 불가 지점 (빨강, 왼쪽 목록 클릭 시 이동)</label>
   <a href="iso.html" target="_blank">📄 AI 초안 아이소 도면</a> <a href="index.html?view=draft" id="l-draft">🧪 AI 초안만 보기</a><a href="index.html" id="l-cmp" hidden>↔ 실물 배관과 비교</a> <a href="../index.html">← 모델 목록</a>
@@ -383,12 +383,41 @@ for (const s of m.segments) { const a = m.nodes.find(n => n.id === s.a), b = m.n
   const L = Math.round(Math.hypot(...a.p.map((v, i) => v - b.p[i]))); if (L < 50) continue;
   const pa = P(a.p), pb = P(b.p), A = new THREE.Vector3(pa.x, pa.y, pa.z), B = new THREE.Vector3(pb.x, pb.y, pb.z);
   const el = document.createElement('span'); el.className = 'dim'; el.textContent = L; el.style.display = 'none'; dimBox.appendChild(el);
-  dims.push({ el, A, B, M: A.clone().add(B).multiplyScalar(0.5), main: MAIN.includes(s.size), w: String(L).length * 6.6 + 10, shown: false }); }
+  dims.push({ el, A, B, M: A.clone().add(B).multiplyScalar(0.5), main: MAIN.includes(s.size), key: s.note || s.id, w: String(L).length * 6.6 + 10, shown: false }); }
+// A dimension is hidden when its pipe is behind something (equipment, frame, another pipe or valve) at the label point.
+// The visible scene is drawn once more at half size with its distance from the camera as the colour, and read back.
+const depthMat = new THREE.ShaderMaterial({ uniforms: { far: { value: 200 } }, side: THREE.DoubleSide,
+  vertexShader: 'varying float vz; void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vz = -mv.z; gl_Position = projectionMatrix * mv; }',
+  fragmentShader: 'uniform float far; varying float vz; void main(){ float d = clamp(vz / far, 0.0, 0.999999); vec3 c = fract(d * vec3(1.0, 255.0, 65025.0)); c.xy -= c.yz / 255.0; gl_FragColor = vec4(c, 1.0); }' });
+let depthRT = null, depthBuf = null;
+const depthMap = (W, H) => { const w = Math.max(2, W >> 1), h = Math.max(2, H >> 1);
+  if (!depthRT || depthRT.width !== w || depthRT.height !== h) { if (depthRT) depthRT.dispose(); depthRT = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }); depthBuf = new Uint8Array(w * h * 4); }
+  const bg = scene.background, vc = gClash.visible, vr = gReal.visible; scene.background = null; gClash.visible = gReal.visible = false; scene.overrideMaterial = depthMat;
+  const cc = renderer.getClearColor(new THREE.Color()), ca = renderer.getClearAlpha(); renderer.setClearColor(0xffffff, 1);
+  renderer.setRenderTarget(depthRT); renderer.clear(); renderer.render(scene, camera); renderer.readRenderTargetPixels(depthRT, 0, 0, w, h, depthBuf); renderer.setRenderTarget(null);
+  renderer.setClearColor(cc, ca); scene.overrideMaterial = null; scene.background = bg; gClash.visible = vc; gReal.visible = vr;
+  return (x, y) => { const i = (Math.min(h - 1, Math.max(0, h - 1 - (y >> 1))) * w + Math.min(w - 1, Math.max(0, x >> 1))) * 4; return (depthBuf[i] / 255 + depthBuf[i + 1] / 65025 + depthBuf[i + 2] / 16581375) * 200; };
+};
+// "클릭한 배관만": click a draft pipe to see the dimensions of that line only (its whole route, also the parts hidden behind other things)
+let dimSel = null; const selLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xe0002a, depthTest: false })); selLine.renderOrder = 20; selLine.visible = false; scene.add(selLine);
+const dimMode = () => document.getElementById('dim-mode').value;
+const setSel = k => { dimSel = k; const pts = []; if (k) for (const d of dims) if (d.key === k) pts.push(d.A, d.B); selLine.geometry.dispose(); selLine.geometry = new THREE.BufferGeometry().setFromPoints(pts); dimDirty = true; };
+{ let down = null; const q = new THREE.Vector3();   // picked on screen: the pipe piece whose centre line passes within 10 px of the click (thin pipes are hard to hit exactly)
+  renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerup', e => { if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !on('t-dim') || dimMode() !== 'pick') return;
+    const r = renderer.domElement.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const px = v => { q.copy(v).project(camera); return [(q.x + 1) / 2 * r.width, (1 - q.y) / 2 * r.height, q.z]; };
+    let best = null; for (const d of dims) { if (!on(d.main ? 't-draft' : 't-sb')) continue; const a = px(d.A), b = px(d.B); if (a[2] > 1 || b[2] > 1) continue;
+      const ux = b[0] - a[0], uy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / (ux * ux + uy * uy || 1))), dist = Math.hypot(x - a[0] - ux * t, y - a[1] - uy * t), z = a[2] + (b[2] - a[2]) * t;
+      if (dist < 10 && (!best || dist < best.dist - 3 || (dist < best.dist + 3 && z < best.z))) best = { dist, z, d }; }
+    setSel(best ? best.d.key : null); }); }
 const updateDims = () => { dimDirty = false;
   const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight, show = on('t-dim'), q = new THREE.Vector3(), list = [];
   const px = v => { q.copy(v).project(camera); return [(q.x + 1) / 2 * W, (1 - q.y) / 2 * H, q.z]; };
-  if (show) for (const d of dims) { if (!on(d.main ? 't-draft' : 't-sb')) continue;
+  const pick = dimMode() === 'pick', front = show && !pick ? depthMap(W, H) : null; selLine.visible = show && pick && !!dimSel;
+  if (show) for (const d of dims) { if (!on(d.main ? 't-draft' : 't-sb') || (pick && d.key !== dimSel)) continue;
     const c = px(d.M); if (c[2] < -1 || c[2] > 1 || c[0] < 0 || c[0] > W || c[1] < 0 || c[1] > H) continue;
+    if (!pick && front(c[0], c[1]) < -q.copy(d.M).applyMatrix4(camera.matrixWorldInverse).z - 0.09) continue;   // something else is in front of this pipe
     const a = px(d.A), b = px(d.B); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 26) continue;
     list.push({ d, x: c[0], y: c[1], dist: d.M.distanceToSquared(camera.position) }); }
   list.sort((u, v) => u.dist - v.dist); const kept = [];
