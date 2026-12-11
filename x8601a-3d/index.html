@@ -27,7 +27,7 @@
   <label><input type="checkbox" id="t-spec" checked> AI 초안 밸브 (실제 STEP 밸브 형상, 진회색)</label>
   <label><input type="checkbox" id="t-real"> 실제 PSV·PRV 위치 (노랑 링) + 차이 선</label>
   <label><input type="checkbox" id="t-ck" checked> 시공 불가 지점 (빨강, 왼쪽 목록 클릭 시 이동)</label>
-  <a href="https://claude.ai/artifact/VrnJZ2pscgZLP323L1Gcvd" target="_blank">📄 AI 초안 아이소 도면</a> <a href="../draft3d.html">🧪 AI 초안만 보기</a> <a href="../index.html">← 모델 목록</a>
+  <a href="https://claude.ai/artifact/VrnJZ2pscgZLP323L1Gcvd" target="_blank">📄 AI 초안 아이소 도면</a> <a href="index.html?view=draft" id="l-draft">🧪 AI 초안만 보기</a><a href="index.html" id="l-cmp" hidden>↔ 실물 배관과 비교</a> <a href="../index.html">← 모델 목록</a>
 </div></div>
 <script>
   // Show why the page is stuck instead of "계산 중…" forever (file:// open, server off, missing out/ files).
@@ -371,5 +371,26 @@ for (const id of ['t-equip', 't-pipe', 't-draft', 't-sb', 't-spec', 't-real', 't
 const resize = () => { const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); };
 addEventListener('resize', resize); resize();
 renderer.setAnimationLoop(() => renderer.render(scene, camera));
+// ?view=draft: only the AI draft (pipes plus valves, PSVs, control valves and reducers in their real part shapes) inside the equipment and frame.
+// The as-built piping layer, the check markers and the comparison tables are left out of this view.
+if (new URLSearchParams(location.search).get('view') === 'draft') {
+  document.body.style.gridTemplateColumns = '1fr'; document.getElementById('side').style.display = 'none';
+  for (const id of ['t-pipe', 't-real', 't-ck']) { const el = document.getElementById(id); el.checked = false; el.parentElement.style.display = 'none'; }
+  document.getElementById('t-draft').parentElement.lastChild.textContent = ' AI 초안 주배관 3″·2½″';
+  document.getElementById('t-sb').parentElement.lastChild.textContent = ' AI 초안 소구경 2″ 이하';
+  document.getElementById('t-spec').parentElement.lastChild.textContent = ' 밸브·계기 (종류별 실제 부품 모양)';
+  document.getElementById('t-equip').parentElement.lastChild.textContent = ' 기기·프레임 (회색)';
+  const lab = document.createElement('label'); lab.innerHTML = '배관 색 <input type="color" id="c-col" style="width:34px;height:22px;padding:0;border:0;background:none;vertical-align:middle"> <a href="#" id="c-reset">원래 색</a>';
+  document.getElementById('legend').insertBefore(lab, document.getElementById('legend').querySelector('a'));
+  const mats = new Map(); let cur = null;   // reducers join the draft groups when the shape file has loaded, so the materials are collected on every call
+  const setCol = c => { cur = c; for (const g of [...draftMain, ...draftSb]) g.traverse(o => { if (o.isMesh && !mats.has(o.material)) mats.set(o.material, o.material.color.getHex()); }); for (const [mt, c0] of mats) mt.color.set(c == null ? c0 : c); };
+  const tm = setInterval(() => { if (document.title === 'ready') { clearInterval(tm); document.title = 'X-8601A 배관 AI 초안 3D'; if (cur) setCol(cur); } }, 300);
+  let saved = null; try { saved = localStorage.getItem('draft3d.pipeColor'); } catch {}
+  document.getElementById('c-col').value = saved || '#1f6feb'; if (saved) setCol(saved);
+  document.getElementById('c-col').oninput = e => { setCol(e.target.value); try { localStorage.setItem('draft3d.pipeColor', e.target.value); } catch {} };
+  document.getElementById('c-reset').onclick = e => { e.preventDefault(); setCol(null); document.getElementById('c-col').value = '#1f6feb'; try { localStorage.removeItem('draft3d.pipeColor'); } catch {} };
+  document.getElementById('l-draft').hidden = true; document.getElementById('l-cmp').hidden = false;
+  applyVis(); resize();
+}
 window.__cmp = { result, camera, controls, scene, md };
 </script></body></html>
