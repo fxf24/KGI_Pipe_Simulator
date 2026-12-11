@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<title>배관 AI 초안 3D</title>
+<style>
+  :root { --bg: #14171b; --panel: rgba(20, 23, 27, 0.92); --text: #eef0f2; --muted: #a9b1bb; --line: #2e343c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; overflow: hidden; }
+  #view { position: fixed; inset: 0; }
+  #top { position: fixed; top: 0; left: 0; right: 0; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; gap: 6px; z-index: 2; }
+  #top .r1 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  #name { font-weight: 600; font-size: 15px; }
+  #state { font-size: 12px; color: var(--muted); }
+  #top .r2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  #top a { color: #8cc2f5; text-decoration: none; padding: 6px 10px; border-radius: 8px; border: 1px solid #3a414a; background: #222830; }
+  #top label { display: inline-flex; gap: 5px; align-items: center; }
+  #sum { color: var(--muted); }
+  .lbl { font: 11px system-ui, sans-serif; color: #fff; background: rgba(0, 0, 0, .6); padding: 1px 5px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+  #err { position: fixed; left: 12px; right: 12px; top: 100px; color: #ff7a7a; z-index: 3; }
+  #err:empty { display: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="top">
+  <div class="r1"><span id="name">배관 AI 초안</span><span id="state">P&amp;ID와 장비 배치에서 자동으로 만든 설계 초안입니다. 제작용이 아닙니다.</span></div>
+  <div class="r2">
+    <a href="index.html">← 모델 목록</a>
+    <label><input type="checkbox" id="c-tag" checked> 태그 표시</label>
+    <span id="sum"></span>
+  </div>
+</div>
+<div id="err"></div>
+<script type="module">
+// AI draft only: the pipes, valves and tags the draft generator produced. No as-built geometry is loaded here.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { SIZES, seg, segLen, pointOnSeg } from './pipe-model.js';
+import { buildScene, P } from './pipe-geom.js';
+
+const $ = id => document.getElementById(id);
+const showErr = e => { $('err').textContent = '오류: ' + (e && e.message || e); console.error(e); };
+addEventListener('error', e => showErr(e.error || e.message));
+addEventListener('unhandledrejection', e => showErr(e.reason));
+
+SIZES['2-1/2'] = SIZES['2-1/2'] || { od: 73.0, fl: 190, ft: 28.6, br: 95, vl: 292.1 };   // the draft uses 2-1/2", which the line list did not have
+
+const m = await (await fetch('draft-x8601a.json')).json();
+$('name').textContent = m.name; document.title = `${m.name} · 3D`;
+const total = m.segments.reduce((a, s) => a + segLen(m, s), 0);
+$('sum').textContent = `배관 ${(total / 1000).toFixed(1)} m · 밸브·계기 ${m.parts.length}개`;
+
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+view.appendChild(renderer.domElement);
+const labelR = new CSS2DRenderer(); labelR.domElement.style.position = 'absolute'; labelR.domElement.style.top = '0'; labelR.domElement.style.pointerEvents = 'none';
+view.appendChild(labelR.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x14171b);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(10, 30, 15); scene.add(sun);
+scene.add(new THREE.GridHelper(40, 40, 0x3a414a, 0x262b31));
+scene.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0xe05a4f));    // E
+scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), new THREE.Vector3(), 1, 0x3fbf6f));   // N
+const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 2000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(buildScene(m));
+
+const tags = new THREE.Group(); scene.add(tags);
+for (const p of m.parts) {
+  if (!p.tag || !p.seg || !seg(m, p.seg)) continue;
+  const el = document.createElement('div'); el.className = 'lbl'; el.textContent = p.tag;
+  const o = new CSS2DObject(el); o.position.copy(P(pointOnSeg(m, seg(m, p.seg), p.at))); tags.add(o);
+}
+$('c-tag').onchange = e => { tags.visible = e.target.checked; };
+
+const box = new THREE.Box3();
+for (const n of m.nodes) box.expandByPoint(new THREE.Vector3().copy(P(n.p)));
+const c = box.getCenter(new THREE.Vector3()), r = Math.max(2, box.getSize(new THREE.Vector3()).length() / 2);
+controls.target.copy(c);
+camera.position.copy(c).add(new THREE.Vector3(r * 0.9, r * 0.8, r * 1.3));
+camera.far = r * 40;
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h); labelR.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); labelR.render(scene, camera); });
+window.__d3 = { m, scene, camera, controls };
+</script>
+</body>
+</html>
