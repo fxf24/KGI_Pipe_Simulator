@@ -37,6 +37,7 @@
     <a href="index.html">← 모델 목록</a>
     <a href="x8601a-3d/">실물 3D와 비교</a>
     <label><input type="checkbox" id="c-tag" checked> 태그 표시</label>
+    <label>배관 색 <input type="color" id="c-col" value="#f0a030" style="width:34px;height:26px;padding:0;border:0;background:none"></label>
     <label><input type="checkbox" id="c-eq" checked> 장비·프레임</label> <span id="eqs" style="color:var(--muted)">장비·프레임 불러오는 중…</span>
     <span id="sum"></span>
   </div>
@@ -79,7 +80,14 @@ const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 2000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-scene.add(buildScene(m));
+const pipes = buildScene(m); scene.add(pipes);
+
+// pipe colour: the default grey was hard to tell from the equipment; the choice is kept on this device
+const pipeMesh = []; pipes.traverse(o => { if (o.isMesh && o.name === 'pipe') { o.material = o.material.clone(); pipeMesh.push(o); } });
+const setPipeColor = c => { for (const o of pipeMesh) o.material.color.set(c); };
+let pipeColor = '#f0a030'; try { pipeColor = localStorage.getItem('draft3d.pipeColor') || pipeColor; } catch {}
+$('c-col').value = pipeColor; setPipeColor(pipeColor);
+$('c-col').oninput = e => { setPipeColor(e.target.value); try { localStorage.setItem('draft3d.pipeColor', e.target.value); } catch {} };
 
 const tags = new THREE.Group(); scene.add(tags);
 for (const p of m.parts) {
