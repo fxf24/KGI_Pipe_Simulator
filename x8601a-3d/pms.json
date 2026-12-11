@@ -1,0 +1,59 @@
+{
+  "format": "pms/1",
+  "source": "drawing/KCC실리콘 PIPING MATERIAL SPECIFICATION.xls (DOC NO. S2-DP-SP-P-00-001, KCC CORPORATION S2 PROJECT, cover Rev.3 2006 / revision table up to Rev.5 2020). Sheets index, spec-1, branch-1 read by Claude 2026-12-11. Only the three classes this skid needs are copied here.",
+  "note": "Size ranges are [from, to] in inches.",
+  "serviceClass": { "HOS": "A6C", "HOR": "A6C", "CHS": "A1C", "CHR": "A1C", "CWS": "A1C", "CWR": "A1C", "N": "A2C" },
+  "classes": {
+    "A6C": {
+      "service": "HOT OIL (SUPPLY, RETURN) : HOS, HOR", "rating": "150# RF", "design": "8.5 kg/cm2G @ 330 C, 12.0 kg/cm2G @ 300 C", "ca": "1.6 mm", "inspection": "PT 20%, RT 20%",
+      "pipe": [ [0.5, 1.5, "SCH80, PE, SMLS, A106-B"], [2, 2, "SCH80, BE, SMLS, A106-B"], [2.5, 10, "SCH STD, BE, SMLS, A106-B"] ],
+      "fitting": [ [0.5, 1.5, "SW, CL3000, A105"], [2, 2, "BW, SCH80, SMLS, A234-WPB"], [2.5, 10, "BW, SCH STD, SMLS, A234-WPB"] ],
+      "flange": [ [0.5, 1.5, "SW, ASME150 RF, A105"], [2, 2, "WN SCH80, ASME150 RF, A105"], [2.5, 10, "WN SCH STD, ASME150 RF, A105"] ],
+      "gasket": "SPIRAL WOUND W.E.R 4.5t, ASME150 RF", "bolt": "STUD A193-B7 / A194-2H",
+      "valves": {
+        "globe": [ [0.5, 1.5, "BELLOWS SEAL GLOBE, API800, SW, BB-OSY, A105 / 13CR-HFS", "VBE80103"], [2, 12, "BELLOWS SEAL GLOBE, ASME150 RF, BB-OSY, A216-WCB / 13CR-HFS", "VBE10102"] ],
+        "check": [ [0.5, 1.5, "CHECK (LIFT), API800, SW, A105 / 13CR-HFS", "VCB80101"], [2, 12, "CHECK (SWING), ASME150 RF, A216-WCB / 13CR-HFS", "VCS10101"] ]
+      }
+    },
+    "A1C": {
+      "service": "COOLING / CHILLED WATER : CWS, CWR, CHS, CHR", "rating": "150# RF", "design": "14.0 kg/cm2G @ 60 C", "ca": "1.6 mm", "inspection": "PT 0%, RT 0%",
+      "pipe": [ [0.375, 1.5, "SCH80, PE, SMLS, A106-B"], [2, 2, "SCH80, BE, SMLS, A106-B"], [2.5, 6, "SCH STD, BE, ERW, A53-B"] ],
+      "fitting": [ [0.375, 1.5, "SW, CL3000, A105"], [2, 2, "BW, SCH80, SMLS, A234-WPB"], [2.5, 6, "BW, SCH STD, SMLS, A234-WPB"] ],
+      "flange": [ [0.5, 1.5, "SW, ASME150 RF, A105"], [2, 24, "SO, ASME150 RF, A105"] ],
+      "gasket": "NON ASBESTOS SHEET 2t, ASME150 RF", "bolt": "STUD A193-B7 / A194-2H",
+      "valves": {
+        "gate": [ [0.5, 1.5, "GATE, API800, SW, BB-OSY, A105 / 13CR-HFS", "VG80101"], [2, 3, "GATE, ASME150 RF, BB-OSY, A216-WCB / 13CR-HFS", "VG10101"] ],
+        "globe": [ [0.5, 1.5, "GLOBE, API800, SW, BB-OSY, A105 / 13CR-HFS", "VL80101"], [2, 6, "GLOBE, ASME150 RF, BB-OSY, A216-WCB / 13CR", "VL10101"] ],
+        "check": [ [0.5, 1.5, "CHECK (LIFT), API800, SW, A105 / 13CR-HFS", "VCB80101"], [2, 10, "CHECK (SWING), ASME150 RF, A216-WCB / 13CR-HFS", "VCS10101"] ]
+      }
+    },
+    "A2C": {
+      "service": "STEAM, NITROGEN (N), PLANT AIR, CONDENSATE, BFW, DIESEL OIL", "rating": "150# RF", "design": "9.0 kg/cm2G @ 330 C, 15.0 kg/cm2G @ 215 C", "ca": "1.6 mm", "inspection": "PT 0%, RT 0%",
+      "pipe": [ [0.375, 1.5, "SCH80, PE, SMLS, A106-B"], [2, 2, "SCH80, BE, SMLS, A106-B"], [2.5, 6, "SCH STD, BE, SMLS, A106-B"] ],
+      "fitting": [ [0.375, 1.5, "SW, CL3000, A105"], [2, 2, "BW, SCH80, SMLS, A234-WPB"], [2.5, 6, "BW, SCH STD, SMLS, A234-WPB"] ],
+      "flange": [ [0.5, 1.5, "SW, ASME150 RF, A105"], [2, 2, "WN SCH80, ASME150 RF, A105"], [2.5, 6, "WN SCH STD, ASME150 RF, A105"] ],
+      "gasket": "SPIRAL WOUND W.I.E.R 4.5t, ASME150 RF", "bolt": "STUD A193-B7 / A194-2H",
+      "valves": {
+        "gate": [ [0.5, 1.5, "GATE, API800, SW, BB-OSY, A105 / 13CR-HFS", "VG80101"], [2, 12, "GATE, ASME150 RF, BB-OSY, A216-WCB / 13CR-HFS", "VG10101"] ],
+        "globe": [ [0.5, 1.5, "GLOBE, API800, SW, BB-OSY, A105 / 13CR-HFS", "VL80101"], [2, 6, "GLOBE, ASME150 RF, BB-OSY, A216-WCB / 13CR-HFS", "VL10105"] ],
+        "check": [ [0.5, 1.5, "CHECK (LIFT), API800, SW, A105 / 13CR-HFS", "VCB80102"], [2, 10, "CHECK (SWING), ASME150 RF, A216-WCB / 13CR-HFS", "VCS10101"] ]
+      }
+    }
+  },
+  "branch": {
+    "note": "branch-1 sheet (carbon / stainless classes incl. A1C, A2C, A6C). header -> branch: T tee, RT reducing tee, S sockolet, N branch weld without reinforcing pad (set-on), W weldolet",
+    "sizes": ["1/2", "3/4", "1", "1-1/2", "2", "2-1/2", "3", "4", "6"],
+    "table": {
+      "1/2": ["T"],
+      "3/4": ["RT", "T"],
+      "1": ["RT", "RT", "T"],
+      "1-1/2": ["RT", "RT", "RT", "T"],
+      "2": ["S", "S", "S", "S", "T"],
+      "2-1/2": ["S", "S", "S", "S", "N", "T"],
+      "3": ["S", "S", "S", "S", "N", "N", "T"],
+      "4": ["S", "S", "S", "S", "N", "N", "N", "T"],
+      "6": ["S", "S", "S", "S", "N", "N", "N", "N", "T"]
+    },
+    "names": { "T": "TEE", "RT": "REDUCING TEE", "S": "SOCKOLET", "N": "BRANCH WELD (SET-ON, NO PAD)", "W": "WELDOLET" }
+  }
+}
