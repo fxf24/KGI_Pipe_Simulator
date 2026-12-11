@@ -37,15 +37,17 @@
     <a href="index.html">← 모델 목록</a>
     <a href="x8601a-3d/">실물 3D와 비교</a>
     <label><input type="checkbox" id="c-tag" checked> 태그 표시</label>
+    <label><input type="checkbox" id="c-eq" checked> 장비·프레임</label> <span id="eqs" style="color:var(--muted)">장비·프레임 불러오는 중…</span>
     <span id="sum"></span>
   </div>
 </div>
 <div id="err"></div>
 <script type="module">
-// AI draft only: the pipes, valves and tags the draft generator produced. No as-built geometry is loaded here.
+// AI draft piping (pipes, valves, tags from the draft generator) inside the as-built equipment and frame. The as-built piping is not shown.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SIZES, seg, segLen, pointOnSeg } from './pipe-model.js';
 import { buildScene, P } from './pipe-geom.js';
 
@@ -86,6 +88,18 @@ for (const p of m.parts) {
   const o = new CSS2DObject(el); o.position.copy(P(pointOnSeg(m, seg(m, p.seg), p.at))); tags.add(o);
 }
 $('c-tag').onchange = e => { tags.visible = e.target.checked; };
+
+// equipment and frame from the as-built shape (its piping is hidden: this page shows the AI draft piping only)
+const skid = new THREE.Group(); skid.rotation.x = -Math.PI / 2; scene.add(skid);   // STEP Z-up -> three Y-up, same mapping as P()
+new GLTFLoader().load('x8601a-3d/out/skid-lite.glb', g => {
+  const eqMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, transparent: true, opacity: 0.35, depthWrite: false });
+  let n = 0;
+  g.scene.traverse(o => { if (!o.isMesh) return; let chain = ''; for (let p = o; p; p = p.parent) chain += '/' + p.name;
+    const isPipe = /SPOOL.?ASSY|GASKET/i.test(chain) && !/^KS/.test(o.name);   // frame steel (KS D 3503) sits inside SPOOL ASSY in this file
+    if (isPipe) o.visible = false; else { if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals(); o.material = eqMat; n++; } });
+  skid.add(g.scene); skid.visible = $('c-eq').checked; $('eqs').textContent = ''; window.__d3.equip = n;
+}, undefined, e => { $('eqs').textContent = '장비·프레임을 불러오지 못했습니다'; console.error(e); });
+$('c-eq').onchange = e => { skid.visible = e.target.checked; };
 
 const box = new THREE.Box3();
 for (const n of m.nodes) box.expandByPoint(new THREE.Vector3().copy(P(n.p)));
