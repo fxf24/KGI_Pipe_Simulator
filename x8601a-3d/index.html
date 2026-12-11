@@ -16,6 +16,8 @@
   .bad { color: #b00020; font-weight: 600; } .ok { color: #0a7a2f; font-weight: 600; }
   #legend { position: absolute; left: 10px; top: 10px; background: #fffd; padding: 6px 8px; border-radius: 6px; }
   label { display: block; }
+  #legend { z-index: 2; }
+  .dim { position: absolute; left: 0; top: 0; font: 11px/14px system-ui, sans-serif; background: #fffffff0; border: 1px solid #5a6472; border-radius: 3px; padding: 0 4px; color: #111; white-space: nowrap; }
 </style></head>
 <body>
 <div id="side"><h3 style="margin:4px 0">AI 초안 vs 실제 설계 (X-8601A, 전 관경)</h3><div id="tables">계산 중…</div></div>
@@ -25,6 +27,7 @@
   <label><input type="checkbox" id="t-draft" checked> AI 초안 주배관 3″·2½″ (파랑)</label>
   <label><input type="checkbox" id="t-sb" checked> AI 초안 소구경 2″ 이하 (청록)</label>
   <label><input type="checkbox" id="t-spec" checked> AI 초안 밸브 (실제 STEP 밸브 형상, 진회색)</label>
+  <label><input type="checkbox" id="t-dim"> 치수 표시 (mm, 확대하면 더 나옴)</label>
   <label><input type="checkbox" id="t-real"> 실제 PSV·PRV 위치 (노랑 링) + 차이 선</label>
   <label><input type="checkbox" id="t-ck" checked> 시공 불가 지점 (빨강, 왼쪽 목록 클릭 시 이동)</label>
   <a href="iso.html" target="_blank">📄 AI 초안 아이소 도면</a> <a href="index.html?view=draft" id="l-draft">🧪 AI 초안만 보기</a><a href="index.html" id="l-cmp" hidden>↔ 실물 배관과 비교</a> <a href="../index.html">← 모델 목록</a>
@@ -370,9 +373,34 @@ const applyVis = () => { skidEquip.forEach(o => o.visible = on('t-equip')); skid
 for (const id of ['t-equip', 't-pipe', 't-draft', 't-sb', 't-spec', 't-real', 't-ck']) document.getElementById(id).onchange = applyVis;
 const resize = () => { const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); };
 addEventListener('resize', resize); resize();
-renderer.setAnimationLoop(() => renderer.render(scene, camera));
 // ?view=draft: only the AI draft (pipes plus valves, PSVs, control valves and reducers in their real part shapes) inside the equipment and frame.
 // The as-built piping layer, the check markers and the comparison tables are left out of this view.
+// dimensions: centre-line length (mm) of every straight piece of the draft, node to node as on the ISO sheets, shown as screen labels.
+// Labels are thinned out on screen (nearest first, no overlaps, pipe must be long enough on screen), so zooming in shows more.
+const dimBox = document.createElement('div'); dimBox.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none'; view.appendChild(dimBox);
+const dims = []; let dimDirty = true;
+for (const s of m.segments) { const a = m.nodes.find(n => n.id === s.a), b = m.nodes.find(n => n.id === s.b); if (!a || !b) continue;
+  const L = Math.round(Math.hypot(...a.p.map((v, i) => v - b.p[i]))); if (L < 50) continue;
+  const pa = P(a.p), pb = P(b.p), A = new THREE.Vector3(pa.x, pa.y, pa.z), B = new THREE.Vector3(pb.x, pb.y, pb.z);
+  const el = document.createElement('span'); el.className = 'dim'; el.textContent = L; el.style.display = 'none'; dimBox.appendChild(el);
+  dims.push({ el, A, B, M: A.clone().add(B).multiplyScalar(0.5), main: MAIN.includes(s.size), w: String(L).length * 6.6 + 10, shown: false }); }
+const updateDims = () => { dimDirty = false;
+  const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight, show = on('t-dim'), q = new THREE.Vector3(), list = [];
+  const px = v => { q.copy(v).project(camera); return [(q.x + 1) / 2 * W, (1 - q.y) / 2 * H, q.z]; };
+  if (show) for (const d of dims) { if (!on(d.main ? 't-draft' : 't-sb')) continue;
+    const c = px(d.M); if (c[2] < -1 || c[2] > 1 || c[0] < 0 || c[0] > W || c[1] < 0 || c[1] > H) continue;
+    const a = px(d.A), b = px(d.B); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 26) continue;
+    list.push({ d, x: c[0], y: c[1], dist: d.M.distanceToSquared(camera.position) }); }
+  list.sort((u, v) => u.dist - v.dist); const kept = [];
+  for (const d of dims) d.keep = false;
+  for (const it of list) { const w = it.d.w / 2 + 2; if (kept.some(k => Math.abs(k.x - it.x) < w + k.d.w / 2 && Math.abs(k.y - it.y) < 17)) continue;
+    kept.push(it); it.d.keep = true; it.d.el.style.transform = `translate(${Math.round(it.x - it.d.w / 2)}px,${Math.round(it.y - 8)}px)`; }
+  for (const d of dims) if (d.keep !== d.shown) { d.shown = d.keep; d.el.style.display = d.keep ? '' : 'none'; }
+  window.__dims = { total: dims.length, shown: kept.length };
+};
+controls.addEventListener('change', () => { dimDirty = true; }); addEventListener('resize', () => { dimDirty = true; });
+document.getElementById('legend').addEventListener('change', () => { dimDirty = true; });
+renderer.setAnimationLoop(() => { renderer.render(scene, camera); if (dimDirty) updateDims(); });
 if (new URLSearchParams(location.search).get('view') === 'draft') {
   document.body.style.gridTemplateColumns = '1fr'; document.getElementById('side').style.display = 'none';
   for (const id of ['t-pipe', 't-real', 't-ck']) { const el = document.getElementById(id); el.checked = false; el.parentElement.style.display = 'none'; }
@@ -389,6 +417,7 @@ if (new URLSearchParams(location.search).get('view') === 'draft') {
   document.getElementById('c-col').value = saved || '#1f6feb'; if (saved) setCol(saved);
   document.getElementById('c-col').oninput = e => { setCol(e.target.value); try { localStorage.setItem('draft3d.pipeColor', e.target.value); } catch {} };
   document.getElementById('c-reset').onclick = e => { e.preventDefault(); setCol(null); document.getElementById('c-col').value = '#1f6feb'; try { localStorage.removeItem('draft3d.pipeColor'); } catch {} };
+  document.getElementById('t-dim').checked = true;
   document.getElementById('l-draft').hidden = true; document.getElementById('l-cmp').hidden = false;
   applyVis(); resize();
 }
