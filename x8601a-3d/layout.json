@@ -1,0 +1,39 @@
+﻿{
+  "format": "layout/1",
+  "unit": "mm", "axes": "STEP native: X, Y horizontal, Z up (pipe-model E=X, N=Y, EL=Z)",
+  "source": "STEP equipment assemblies only (HS2602, HS2603, pumps, V-8611, P-8612, drain tank, frame members). Nozzle/tie-in roles matched by Claude using equipment material (C.S heater vs SS cooler) and the GA-equivalent connection schedule.",
+  "skid": { "min": [-2250, -1500, -150], "max": [2250, 1500, 2650], "note": "frame KS D 3503 C150x75; risers may leave the frame at x < -2250 for the CW tie-ins" },
+  "obstacles": [
+    { "id": "HE-8611", "min": [-2210, 139, -59], "max": [456, 660, 820] },
+    { "id": "E-8611", "min": [-2160, 858, -59], "max": [474, 1464, 830] },
+    { "id": "P-8611A", "min": [-1729, -1205, 0], "max": [-673, -835, 574] },
+    { "id": "P-8611B", "min": [-1729, -505, 0], "max": [-673, -135, 574] },
+    { "id": "V-8611+base", "min": [-2004, 350, 2650], "max": [-96, 1240, 4310] },
+    { "id": "P-8612", "min": [1185, 665, 9], "max": [1455, 1205, 209] },
+    { "id": "drain-tank", "min": [610, -1250, 9], "max": [1318, -342, 317] },
+    { "id": "frame-base", "min": [-2250, -1500, -150], "max": [2250, 1500, 0] }
+  ],
+  "ports": {
+    "HE-8611.N1": { "p": [-1495, 400, 864], "d": [0, 0, 1], "size": "3" },
+    "HE-8611.N2": { "p": [175, 400, 864], "d": [0, 0, 1], "size": "3" },
+    "E-8611.N1": { "p": [175, 1150, 880], "d": [0, 0, 1], "size": "3" },
+    "E-8611.N2": { "p": [-1523, 1150, 880], "d": [0, 0, 1], "size": "3" },
+    "E-8611.N3": { "p": [-2157, 1150, 208], "d": [-1, 0, 0], "size": "3" },
+    "E-8611.N4": { "p": [-1977, 1150, 929], "d": [0, 0, 1], "size": "3" },
+    "P-8611A.S": { "p": [-1729, -1020, 260], "d": [-1, 0, 0], "size": "2-1/2" },
+    "P-8611A.D": { "p": [-1495, -1020, 574], "d": [0, 0, 1], "size": "2-1/2" },
+    "P-8611B.S": { "p": [-1729, -320, 260], "d": [-1, 0, 0], "size": "2-1/2" },
+    "P-8611B.D": { "p": [-1495, -320, 574], "d": [0, 0, 1], "size": "2-1/2" },
+    "BL-HOS": { "p": [-2150, -1222, 1920], "d": [1, 0, 0], "size": "3" },
+    "BL-HOR": { "p": [-2150, -802, 1920], "d": [1, 0, 0], "size": "3" },
+    "BL-CWS": { "p": [-2554, 720, 2584], "d": [0, 0, -1], "size": "3" },
+    "BL-CWR": { "p": [-2554, 450, 2584], "d": [0, 0, -1], "size": "3" }
+  },
+  "portDirNote": "d = direction the pipe leaves the port (into the skid for tie-ins)",
+  "matchingNotes": [
+    "HE-8611 = HS2602 (carbon steel SA106/SA105, matches 'C.S & 304L'); E-8611 = HS2603 (A312 TP304, matches '304 S.S').",
+    "HE-8611 N1/N2 and E-8611 N1/N2 roles, tie-in identities (HOS/HOR/CWS/CWR) and pump A/B: from the connection schedule (GA-equivalent). In real use these come from the equipment GA / tie-in list.",
+    "Pump suction = end flange (-X), discharge = top flange (+Z), read from the pump casing geometry."
+  ]
+}
+

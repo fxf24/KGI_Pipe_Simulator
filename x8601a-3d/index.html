@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow"><title>X-8601A 배관 AI 초안 3D 비교</title>
+<meta name="claude:search" content="배관 설계 초안을 3D로 돌려 보는 화면. 자동 생성한 배관과 밸브를 기기, 프레임과 겹쳐 보여 주고 왼쪽에 점검 결과와 자재 수량 표가 있다. 체크박스로 층을 켜고 끈다. 3D piping model viewer.">
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<style>
+  body { margin: 0; font: 13px system-ui, "Malgun Gothic", sans-serif; display: grid; grid-template-columns: 560px 1fr; height: 100vh; }
+  #side { overflow: auto; padding: 12px 14px; border-right: 1px solid #ddd; }
+  #view { position: relative; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 14px; }
+  th, td { border: 1px solid #ccc; padding: 3px 6px; text-align: right; } th:first-child, td:first-child { text-align: left; }
+  tr.sum td { font-weight: 600; background: #f4f6f8; }
+  .bad { color: #b00020; font-weight: 600; } .ok { color: #0a7a2f; font-weight: 600; }
+  #legend { position: absolute; left: 10px; top: 10px; background: #fffd; padding: 6px 8px; border-radius: 6px; }
+  label { display: block; }
+</style></head>
+<body>
+<div id="side"><h3 style="margin:4px 0">AI 초안 vs 실제 설계 (X-8601A, 전 관경)</h3><div id="tables">계산 중…</div></div>
+<div id="view"><div id="legend">
+  <label><input type="checkbox" id="t-equip" checked> 실제 기기·프레임 (회색)</label>
+  <label><input type="checkbox" id="t-pipe" checked> 실제 배관 (주황)</label>
+  <label><input type="checkbox" id="t-draft" checked> AI 초안 주배관 3″·2½″ (파랑)</label>
+  <label><input type="checkbox" id="t-sb" checked> AI 초안 소구경 2″ 이하 (청록)</label>
+  <label><input type="checkbox" id="t-spec" checked> AI 초안 밸브 (실제 STEP 밸브 형상, 진회색)</label>
+  <label><input type="checkbox" id="t-real"> 실제 PSV·PRV 위치 (노랑 링) + 차이 선</label>
+  <label><input type="checkbox" id="t-ck" checked> 시공 불가 지점 (빨강, 왼쪽 목록 클릭 시 이동)</label>
+  <a href="https://claude.ai/artifact/VrnJZ2pscgZLP323L1Gcvd" target="_blank">📄 AI 초안 아이소 도면</a> <a href="../draft3d.html">🧪 AI 초안만 보기</a> <a href="../index.html">← 모델 목록</a>
+</div></div>
+<script>
+  // Show why the page is stuck instead of "계산 중…" forever (file:// open, server off, missing out/ files).
+  const fail = msg => { document.getElementById('tables').innerHTML = '<b style="color:#b00020">불러오지 못했습니다:</b> ' + msg +
+    (location.protocol === 'file:' ? '<br>파일을 직접 열면 동작하지 않습니다. 로컬 서버 주소로 여세요: <a href="http://localhost:8091/research/pid-ai/compare.html">http://localhost:8091/research/pid-ai/compare.html</a>' : ''); };
+  addEventListener('error', e => fail(e.message || e.error));
+  addEventListener('unhandledrejection', e => fail(e.reason && e.reason.message || e.reason));
+  if (location.protocol === 'file:') addEventListener('DOMContentLoaded', () => fail('file:// 로 열림'));
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { pointAt } from './router.js';
+import { overlap } from './metrics.js';
+import { check, fromRoutes, fromReal, equipFromTree } from './check.js';
+import { SIZES, bom, warnings, segDir, pointOnSeg, norm } from '../pipe-model.js';
+import { buildScene, P } from '../pipe-geom.js';
+
+// ?d=v6 shows a saved earlier draft (out/v6-draft-*.json) with the same checker and valve shapes
+const DQ = new URLSearchParams(location.search).get('d'), DP = DQ ? 'out/' + DQ + '-' : 'out/';
+const [tree, m, routes] = await Promise.all(['out/step-tree.json', DP + 'draft-model.json', DP + 'draft-routes.json'].map(u => fetch(u).then(r => r.json())));
+const SZ = t => t.trim().replace(/^1-1_2$/, '1-1/2').replace('2 1_2', '2-1/2').replace('1 1_2', '1-1/2').replace('3_4', '3/4').replace('1_2', '1/2').replace(/^0\.75$/, '3/4');
+const MAIN = ['3', '2-1/2'], SMALL = ['2', '1-1/2', '1', '3/4', '1/2'], ALL = [...MAIN, ...SMALL];
+const inc = (o, k, v = 1) => { o[k] = (o[k] || 0) + v; };
+
+// ---------- truth: SPOOL ASSY parts by name ----------
+// block valves = globe, gate, ball, check (STEP models most block valves as globes); control = FCV, TCV, PRV/PCV; PSV separate.
+const T = { pipe: {}, elbow: {}, tee: {}, branch: {}, valve: {}, block: {}, psv: {} };
+for (const x of tree.meshes.filter(x => /SPOOL ASSY/.test(x.node))) {
+  const n = x.name; let r;
+  if ((r = /PIPE\(S\.S\)-\d+ (.+?)x_S_\w+x([\d.]+)L/.exec(n))) inc(T.pipe, SZ(r[1]), +r[2]);
+  else if ((r = /90Elbow_BW\(LR\)-\d+_(.+?) _S/.exec(n)) || (r = /90Elbow_CL3000_SW-\d+ (.+?)xS/.exec(n))) inc(T.elbow, SZ(r[1]));
+  else if ((r = /TEE\((?:BW|SW)\)-\d+_(.+?)(?: _S|x_S)/.exec(n))) inc(T.tee, SZ(r[1]));
+  else if ((r = /^SOCKOLET (.+?)_x/.exec(n))) inc(T.branch, SZ(r[1]));
+  else if ((r = /Globe Valve Flanged Ends - Class 300 (.+)$/.exec(n)) || (r = /^GLOBE_FORGED_\w+_CL\d+_\w+ (.+)$/.exec(n))) { inc(T.valve, 'globe ' + SZ(r[1])); inc(T.block, SZ(r[1])); }
+  else if ((r = /^GATE_\w+?_(?:SW|BW)_CL\d+_\w+ ([\d_-]+)/.exec(n))) { const s = SZ(r[1].replace('-', ' ')); inc(T.valve, 'gate ' + s); inc(T.block, s); }
+  else if ((r = /Swing Check Valve .* Class 300 (.+)$/.exec(n)) || (r = /^CHECK VALVE (.+?) in/.exec(n)) || (r = /^CHECK_FORGED_\w+_CL\d+_\w+ (.+)$/.exec(n))) { inc(T.valve, 'check ' + SZ(r[1])); inc(T.block, SZ(r[1])); }
+  else if ((r = /REDUCER_CON-\d+ (.+?)_x(.+?) _S/.exec(n))) inc(T.valve, `reducer ${SZ(r[1])}x${SZ(r[2])}`);
+  else if (/^FCV/.test(n)) { inc(T.valve, 'fcv 3'); inc(T.block, '3'); } else if (/^TCV/.test(n)) { inc(T.valve, 'tcv3way 3'); inc(T.block, '3'); }
+  else if (/^FE /.test(n)) inc(T.valve, 'orifice 3');
+  else if (/^PRV/.test(n)) inc(T.valve, 'prv/pcv');
+  else if ((r = /^PSV (.+?) x/.exec(n))) { const s = SZ(r[1].replace('-', ' ')); inc(T.psv, s); inc(T.valve, 'psv ' + s); }
+  else if (/^S\.G/.test(n)) inc(T.valve, 'sightglass 3'); else if (/^STRAINER/.test(n)) inc(T.valve, 'strainer 2-1/2');
+  else if ((r = /^Y STRAINER (.+?) in/.exec(n))) inc(T.valve, 'y-strainer ' + SZ(r[1]));
+}
+
+// ---------- draft ----------
+// cut length = centreline - elbow takeouts (LR 90) - tee takeouts - branch stub inside the header - in-line items
+const R90 = { '3': 114.3, '2-1/2': 95.3, '2': 76.2, '1-1/2': 57.2, '1': 38.1, '3/4': 28.6, '1/2': 38.1 };
+const TEEC = { '3': 85.7, '2-1/2': 76.2, '2': 63.5, '1-1/2': 57.2, '1': 38.1, '3/4': 28.6, '1/2': 25.4 };
+const BLOCK = /^(globe|ball|gate|check|fcv|tcv3way)$/;
+function metrics(m, routes) {
+  const B = bom(m), D = { pipe: {}, elbow: {}, tee: {}, branch: {}, valve: {}, block: {}, psv: {} };
+  for (const [k, v] of Object.entries(B.elbows)) inc(D.elbow, k.split('|')[0], v);
+  const branchIn = {};
+  for (const [k, v] of Object.entries(B.tees)) { if (k.includes('×')) { const [h, b] = k.split('×'); inc(D.branch, h, v); inc(branchIn, b, v * SIZES[h].od / 2); } else inc(D.tee, k, v); }
+  const segSize = id => m.segments.find(s => s.id === id).size;
+  for (const p of m.parts) { const s = segSize(p.seg); const k = p.kind === 'prv' || p.kind === 'pcv' ? 'prv/pcv' : `${p.kind} ${s}`; inc(D.valve, k); if (BLOCK.test(p.kind)) inc(D.block, s); if (p.kind === 'psv') inc(D.psv, s); }
+  for (const r of routes) for (const p of r.placed) if (p.type === 'reducer') inc(D.valve, `reducer ${p.size}`);
+  const occupied = {}; for (const r of routes) for (const p of r.placed) if (p.type !== 'gap') inc(occupied, (p.size || r.size).split('x')[0], p.len);
+  for (const s of ALL) D.pipe[s] = (B.pipe[s] || 0) - (D.elbow[s] || 0) * 2 * R90[s] - (D.tee[s] || 0) * 3 * TEEC[s] - (branchIn[s] || 0) - (occupied[s] || 0);
+  D.warn = warnings(m).length;
+  return D;
+}
+const A = metrics(m, routes);
+let V2 = null; try { V2 = (await fetch('out/v2-compare.json').then(r => r.json())).v2; } catch {}
+
+// ---------- tables ----------
+const pct = (d, t) => t ? ((d - t) / t * 100) : (d ? Infinity : 0);
+const cls = (d, t, lim) => Math.abs(pct(d, t)) <= lim ? 'ok' : 'bad';
+const diff = (d, t, lim) => `<td class="${cls(d, t, lim)}">${t || d ? (pct(d, t) === Infinity ? 'new' : (pct(d, t) >= 0 ? '+' : '') + pct(d, t).toFixed(0) + '%') : '-'}</td>`;
+const row = (label, t, d, lim, f = v => v, c = '') => `<tr class="${c}"><td>${label}</td><td>${f(t)}</td><td>${f(d)}</td>${diff(d, t, lim)}</tr>`;
+const m1 = v => (v / 1000).toFixed(2);
+const sum = (o, list) => list.reduce((a, s) => a + (o[s] || 0), 0);
+const head = t => `<table><tr><th>${t}</th><th>실제</th><th>AI 초안 v7</th><th>차이</th></tr>`;
+// ---------- v6: route overlap with the real centre lines, train / test lines ----------
+const [RG, RL, R5] = await Promise.all(['out/real-graph.json', 'out/rules.json', 'out/v5-draft-routes.json'].map(u => fetch(u).then(r => r.json())));
+const ov = rs => overlap(rs.map(r => ({ id: r.id, size: r.size, poly: r.poly })), RG, RL.edgeLabel);
+const O5 = ov(R5), O6 = ov(routes), pc = v => Math.round(v * 100) + '%';
+// ---------- v7: constructability (check.js) - AI v6 / AI v7 / real STEP model ----------
+const [ENV, LY, LYS, R6] = await Promise.all(['out/valve-env.json', 'layout.json', 'layout-sb.json', 'out/v6-draft-routes.json'].map(u => fetch(u).then(r => r.json())));
+const EQ = equipFromTree(tree), PORTS = { ...LY.ports, ...LYS.ports }, NOZ = Object.values(PORTS).map(p => p.p);
+const CK = { v6: check({ ...fromRoutes(R6, ENV, PORTS), equip: EQ, nozzles: NOZ }), v7: check({ ...fromRoutes(routes, ENV, PORTS), equip: EQ, nozzles: NOZ }), real: check({ ...fromReal(RG, tree), equip: EQ, nozzles: NOZ }) };
+const CODES = [['H1', '배관이 다른 배관을 관통 / 맞닿음'], ['H2', '배관이 기기·프레임을 파고듦'], ['H3', '밸브(핸들휠·구동부 포함)가 배관·밸브·기기와 겹침'], ['H4', '엘보끼리, 또는 엘보가 노즐·분기와 겹침'], ['H5', '밸브·부품이 엘보에 걸치거나 서로 겹침'], ['H6', '분기가 엘보·밸브 위, 또는 다른 분기와 붙음']];
+const ck = (R, k) => R.counts[k] || 0, ckc = v => (v ? 'bad' : 'ok');
+let html = `<h4 style="margin:4px 0 2px">시공 불가 지점 (검사기 check.js)</h4><table><tr><th>검사 항목</th><th>AI v6</th><th>AI v7</th><th>실제 STEP</th></tr>` +
+  CODES.map(([k, l]) => `<tr><td>${k} ${l}</td><td class="${ckc(ck(CK.v6, k))}">${ck(CK.v6, k)}</td><td class="${ckc(ck(CK.v7, k))}">${ck(CK.v7, k)}</td><td class="${ckc(ck(CK.real, k))}">${ck(CK.real, k)}</td></tr>`).join('') +
+  `<tr class="sum"><td>합계</td><td>${CK.v6.total}</td><td>${CK.v7.total}</td><td>${CK.real.total}</td></tr></table>` +
+  `<p style="color:#555">배관 = 실제 외경 원기둥 + LR 엘보, 밸브 = 실제 STEP 밸브 형상의 크기(핸들휠·구동부 포함), 기기 = 실제 STEP 기기·프레임 부품. 같은 검사기로 실제 모델을 돌려 0건이 나오는 것으로 기준을 맞췄습니다.</p>` +
+  (CK.v7.total ? `<details open><summary>AI v7 남은 지점 ${CK.v7.total}건 (3D의 빨간 표시)</summary><ul style="margin:4px 0 10px;padding-left:18px">${CK.v7.hard.map((v, i) => `<li><a href="#" data-ck="${i}">${v.code}</a> ${v.msg}</li>`).join('')}</ul></details>` : '<p class="ok">AI v7: 시공 불가 지점 0건</p>');
+html += `<details><summary>참고: 실제 경로와의 겹침률 (v7은 이 값을 맞추지 않습니다)</summary><table><tr><th></th><th colspan="3">학습 라인<br>v5 / v6 / v7</th><th colspan="3">시험 라인<br>v5 / v6 / v7</th></tr>` +
+  [['F1', 'f1']].map(([l, k]) => { const O7 = O6; const OV6 = ov(R6); return `<tr><td>${l}</td><td>${pc(O5.train[k])}</td><td>${pc(OV6.train[k])}</td><td>${pc(O7.train[k])}</td><td>${pc(O5.test[k])}</td><td>${pc(OV6.test[k])}</td><td>${pc(O7.test[k])}</td></tr>`; }).join('') + '</table></details>';
+html += head('배관 절단 길이 (m)');
+for (const s of ALL) html += row(`${s}″`, T.pipe[s] || 0, A.pipe[s], 15, m1);
+html += row('주배관 3″·2½″', sum(T.pipe, MAIN), sum(A.pipe, MAIN), 15, m1, 'sum');
+html += row('소구경 2″ 이하', sum(T.pipe, SMALL), sum(A.pipe, SMALL), 15, m1, 'sum');
+html += row('전체', sum(T.pipe, ALL), sum(A.pipe, ALL), 15, m1, 'sum') + '</table>';
+html += `<table><tr><th>관경</th><th colspan="2">엘보 90°<br>실제 / AI</th><th colspan="2">티<br>실제 / AI</th><th colspan="2">분기 (소켓올렛)<br>실제 / AI</th><th colspan="2">밸브<br>실제 / AI</th><th colspan="2">PSV<br>실제 / AI</th></tr>`;
+const pair = (t, d, lim) => `<td>${t || 0}</td><td class="${cls(d || 0, t || 0, lim)}">${d || 0}</td>`;
+for (const s of ALL) html += `<tr><td>${s}″</td>${pair(T.elbow[s], A.elbow[s], 20)}${pair(T.tee[s], A.tee[s], 20)}${pair(T.branch[s], A.branch[s], 20)}${pair(T.block[s], A.block[s], 20)}${pair(T.psv[s], A.psv[s], 0)}</tr>`;
+const tot = k => `<td>${sum(T[k], SMALL)}</td><td class="${cls(sum(A[k], SMALL), sum(T[k], SMALL), 20)}">${sum(A[k], SMALL)}</td>`;
+html += `<tr class="sum"><td>소구경 합계</td>${tot('elbow')}${tot('tee')}${tot('branch')}${tot('block')}${tot('psv')}</tr></table>`;
+html += `<p style="color:#555">밸브 = 글로브·게이트·볼·체크·FCV·TCV (관경별 합계). 실제 STEP은 차단 밸브를 글로브·게이트로 섞어 모델링하므로 종류가 아니라 개수로 비교합니다. 판정 기준(가안): 배관 ±15%, 피팅·밸브 ±20%. 짧은 직관 경고 ${A.warn}건.</p>`;
+if (V2) html += `<p style="color:#555">주배관(3″·2½″)은 v2와 같은 결과입니다 (v2 배관 합계 ${m1(sum(V2.pipe, MAIN))} m).</p>`;
+const keys = [...new Set([...Object.keys(T.valve), ...Object.keys(A.valve)])].sort();
+html += `<table><tr><th>부품 (종류별)</th><th>실제</th><th>AI</th></tr>` + keys.map(k => `<tr><td>${k}</td><td>${T.valve[k] || 0}</td><td>${A.valve[k] || 0}</td></tr>`).join('') + '</table>';
+const rl = r => Math.round(r.poly.reduce((a, p, i) => i ? a + Math.hypot(p[0] - r.poly[i - 1][0], p[1] - r.poly[i - 1][1], p[2] - r.poly[i - 1][2]) : 0, 0));
+html += `<table><tr><th>경로</th><th>P&ID 라인</th><th>관경</th><th>길이 mm</th><th>꺾임</th></tr>` + routes.filter(r => !r.tap).map(r => `<tr><td>${r.id}</td><td>${r.lines}</td><td>${r.size}</td><td>${rl(r)}</td><td>${r.poly.length - 2}</td></tr>`).join('') + '</table>';
+html += `<p style="color:#555">계기·벤트·드레인 탭 ${routes.filter(r => r.tap).length}개 (짧은 직관 + 루트 밸브): ${routes.filter(r => r.tap).map(r => r.id).join(', ')}</p>`;
+// ---------- PSV / PRV / PCV positions: AI vs STEP ----------
+const SPECIAL = /^(psv|prv|pcv)$/;
+const segDirAt = (poly, s) => { let acc = 0; for (let i = 0; i + 1 < poly.length; i++) { const d = poly[i + 1].map((v, k) => v - poly[i][k]), L = Math.hypot(...d); if (s <= acc + L) return d.map(v => v / L); acc += L; } return [1, 0, 0]; };
+const aiSpec = []; for (const r of routes) for (const p of r.placed) if (SPECIAL.test(p.type)) aiSpec.push({ type: p.type, tag: p.tag || p.type.toUpperCase(), route: r.id, size: (p.size || r.size).split('x')[0], p: pointAt(r.poly, p.s), dir: segDirAt(r.poly, p.s), out: segDirAt(r.poly, p.s + 300) });
+const realSpec = tree.meshes.filter(x => /SPOOL ASSY/.test(x.node) && /^(PSV|PRV)/.test(x.name)).map(x => ({ type: /^PSV/.test(x.name) ? 'psv' : 'prv', name: x.name.replace(/\s*\d{10,}$/, ''), p: x.box.min.map((v, k) => (v + x.box.max[k]) / 2) }));
+// greedy one-to-one match on distance, PSV <-> PSV and PRV/PCV <-> PRV
+const fam = t => t === 'psv' ? 'psv' : 'prv', dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const pairs = []; for (const a of aiSpec) for (const b of realSpec) if (fam(a.type) === b.type) pairs.push({ a, b, d: dist(a.p, b.p) });
+pairs.sort((x, y) => x.d - y.d); const usedA = new Set(), usedB = new Set(), match = [];
+for (const q of pairs) if (!usedA.has(q.a) && !usedB.has(q.b)) { usedA.add(q.a); usedB.add(q.b); match.push(q); }
+match.sort((x, y) => x.a.tag.localeCompare(y.a.tag));
+const fmtP = p => p.map(v => (v / 1000).toFixed(2)).join(', ');
+const dcls = d => d <= 500 ? 'ok' : d <= 1000 ? '' : 'bad';
+html += `<h4 style="margin:10px 0 2px">PSV·PRV·PCV 위치 비교 (가장 가까운 실제 부품과 1:1 짝)</h4><table><tr><th>AI 부품</th><th>경로</th><th>AI 위치 E,N,EL (m)</th><th>실제 위치 (m)</th><th>거리</th></tr>` +
+  match.map(q => `<tr><td>${q.a.tag}</td><td>${q.a.route}</td><td>${fmtP(q.a.p)}</td><td>${fmtP(q.b.p)}</td><td class="${dcls(q.d)}">${(q.d / 1000).toFixed(2)} m</td></tr>`).join('') + '</table>';
+const within = k => match.filter(q => q.d <= k).length;
+html += `<p style="color:#555">짝 ${match.length}개 중 0.5 m 이내 ${within(500)}개, 1 m 이내 ${within(1000)}개. 평균 거리 ${(match.reduce((a, q) => a + q.d, 0) / Math.max(1, match.length) / 1000).toFixed(2)} m. 실제 STEP 부품명에는 태그(A/B)가 없어 가장 가까운 것끼리 짝지었습니다.</p>`;
+document.getElementById('tables').innerHTML = html;
+const result = { truth: T, v3: A, v2: V2 };
+// (hosted copy: results are not saved)
+if (!DQ) try { localStorage.setItem('kgi-line:pid-ai-draft', JSON.stringify(m)); } catch {}
+
+// ---------- 3D overlay ----------
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf2f3f5);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 2)); const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(5, 10, 6); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 200); camera.position.set(5.5, 5.5, 8);
+const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(-0.3, 1.8, 0); controls.update();
+// two sub-models (main 3"/2-1/2" vs small bore) so each can be coloured and toggled
+// valves are drawn with the REAL valve shapes from the STEP model (one template per kind / size), not by pipe-geom
+const TKIND = [['psv', /PSV/], ['prv', /PRV/], ['fcv', /FCV/], ['tcv3way', /TCV/], ['strainer', /STRAINER/i], ['sightglass', /S\.?G.?VALVE/], ['orifice', /FE.?VALVE/],
+  ['check', /check/i], ['globe', /globe/i], ['gate', /GATE/]];
+const ALIAS = { pcv: 'prv' };                                                    // no PCV in the real model: PRV look-alike
+const tkind = k => ALIAS[k] || k;
+const KIND_DRAWN = new Set(['psv', 'prv', 'pcv', 'globe', 'gate', 'fcv', 'tcv3way', 'check', 'ball', 'strainer', 'sightglass', 'orifice', 'bellows', 'sep']);
+// v7: kinds with no STEP template are drawn as plain shapes of the same envelope check.js uses (no fake handwheels)
+function plainShape(kind, size, len) {
+  const S = SIZES[size] || SIZES['3'], o = S.od, g = new THREE.Group();
+  const cyl = (r, l, ax, off = [0, 0, 0]) => { const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 24), valveMat); if (ax === 'x') c.rotation.z = Math.PI / 2; c.position.set(...off); g.add(c); };
+  if (kind === 'ball') { const L = len || S.vl, R = S.fl / 2;
+    cyl(R, S.ft, 'x', [-L / 2 + S.ft / 2, 0, 0]); cyl(R, S.ft, 'x', [L / 2 - S.ft / 2, 0, 0]);
+    const b = new THREE.Mesh(new THREE.SphereGeometry(R * 0.85, 24, 16), valveMat); g.add(b);
+    cyl(o * 0.12, R + 0.6 * o, 'z', [0, 0, (R + 0.6 * o) / 2]);   // stem
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(Math.max(L, 2.4 * o), o * 0.25, o * 0.1), valveMat); lever.position.set(Math.max(L, 2.4 * o) / 2 - o * 0.3, 0, R + 1.2 * o - o * 0.05); g.add(lever); }
+  else if (kind === 'bellows') { const L = len || 250, n = 7; for (let i = 0; i < n; i++) cyl(o / 2 * (i % 2 ? 1.25 : 1.45), L / n, 'x', [-L / 2 + L / n * (i + 0.5), 0, 0]); }
+  else { cyl(o / 2 * 2.4, len || 400, 'x'); }   // air separator body
+  g.children.forEach(c => { if (c.rotation.z === 0 && c.geometry.type === 'CylinderGeometry') c.rotation.x = Math.PI / 2; });   // three cylinders run along Y: stems along local Z
+  return g;
+}
+// v7.18: reducers. pipe-geom draws a size change as a plain step, so the view showed no reducer at all. Work on a copy of the
+// model used only for drawing: the size-change node moves to the large end of the reducer (a nozzle reducer gets a short piece
+// of the nozzle size), and a cone is drawn over the reducer length.
+const md = { ...m, nodes: m.nodes.map(n => ({ ...n, p: [...n.p] })), segments: m.segments.map(s => ({ ...s })), parts: m.parts.map(p => ({ ...p })) };
+const cones = [];
+{
+  const nd = id => md.nodes.find(n => n.id === id), v3 = (a, b) => a.map((x, i) => x - b[i]), ln = a => Math.hypot(...a);
+  const sizeAtPoint = (rid, q) => { const s = md.segments.find(s => s.note === rid && (() => { const a = nd(s.a).p, b = nd(s.b).p; return Math.abs(ln(v3(q, a)) + ln(v3(b, q)) - ln(v3(b, a))) < 1.5; })()); return s ? s.size : null; };
+  for (const r of routes) { const total = r.poly.reduce((a, p, i) => (i ? a + ln(v3(p, r.poly[i - 1])) : 0), 0);
+    for (const x of r.placed) { if (x.type !== 'reducer') continue;
+      const h = x.len / 2, c = pointAt(r.poly, x.s), u = segDirAt(r.poly, x.s), pa = c.map((v, i) => v - u[i] * h), pb = c.map((v, i) => v + u[i] * h);
+      const [s1, s2] = x.size.split('x'), sa0 = sizeAtPoint(r.id, c.map((v, i) => v - u[i] * (h + 5))), sb0 = sizeAtPoint(r.id, c.map((v, i) => v + u[i] * (h + 5)));
+      let sa = sa0, sb = sb0;
+      if (sa0 && sb0 && sa0 !== sb0) {   // in-line reducer: the model changes size at its centre -> move that node to the large end
+        const n = md.nodes.find(n => ln(v3(n.p, c)) < 12 && md.segments.filter(s => s.a === n.id || s.b === n.id).length === 2); if (!n) continue;
+        const big = SIZES[sa0].od > SIZES[sb0].od ? -1 : 1, mv = u.map(v => v * h * big);
+        for (const s of md.segments) if (s.a === n.id) { const a = nd(s.a).p, b = nd(s.b).p, d = v3(b, a), L = ln(d), sh = mv.reduce((t, v, i) => t + v * d[i] / L, 0); for (const p of md.parts) if (p.seg === s.id) p.at -= sh; }
+        { const dl = v3(n.p, c), al = dl.reduce((t, v, i) => t + v * u[i], 0); for (let i = 0; i < 3; i++) { const o = dl[i] - al * u[i]; pa[i] += o; pb[i] += o; } }   // model nodes are snapped to 10 mm: put the reducer on the model centre line
+        n.p = n.p.map((v, i) => v + mv[i]);
+      } else {   // reducer at a nozzle: the line keeps its size, the nozzle side gets the other size
+        const other = s1 === (sa0 || sb0) ? s2 : s1, atStart = x.s < total / 2, endP = atStart ? r.poly[0] : r.poly[r.poly.length - 1];
+        const en = md.nodes.find(n => ln(v3(n.p, endP)) < 12), s = en && md.segments.find(s => s.note === r.id && (s.a === en.id || s.b === en.id)); if (!s) continue;
+        const on = nd(s.a === en.id ? s.b : s.a).p, w = v3(on, en.p).map(v => v / ln(v3(on, en.p))), dn = atStart ? x.s - h : total - x.s - h, cut = dn + x.len;   // along the model segment (nodes are snapped to 10 mm)
+        const near = en.p.map((v, i) => v + w[i] * dn), far = en.p.map((v, i) => v + w[i] * cut);
+        // v7.21: the model may already change size inside the reducer (N2S / N2V: a short nozzle-size piece, then the line size).
+        // Adding a second node past it folded the pipe back on itself (a vertex at 6e14 m = lines shooting out of the view).
+        const onId = s.a === en.id ? s.b : s.a, nx = md.segments.filter(q => q !== s && (q.a === onId || q.b === onId));
+        if (ln(v3(on, en.p)) < cut - 0.5 && nx.length === 1 && nx[0].size !== s.size) {
+          const q = nx[0], mvd = cut - ln(v3(on, en.p)); if (q.a === onId) for (const p of md.parts) if (p.seg === q.id) p.at -= mvd;
+          nd(onId).p = far; for (let i = 0; i < 3; i++) { (atStart ? pa : pb)[i] = near[i]; (atStart ? pb : pa)[i] = far[i]; }
+          cones.push({ pa, pb, sa: atStart ? s.size : q.size, sb: atStart ? q.size : s.size, ra: SIZES[atStart ? s.size : q.size].od / 2, rb: SIZES[atStart ? q.size : s.size].od / 2, main: MAIN.includes(s.size) || MAIN.includes(q.size), tag: `${r.id} ${x.size}` }); continue; }
+        const nn = { id: 'red' + cones.length + r.id, p: far }; md.nodes.push(nn);
+        for (let i = 0; i < 3; i++) { (atStart ? pa : pb)[i] = near[i]; (atStart ? pb : pa)[i] = far[i]; }
+        if (s.a === en.id) { for (const p of md.parts) if (p.seg === s.id) p.at -= cut; md.segments.push({ ...s, id: s.id + 'r', a: en.id, b: nn.id, size: other }); s.a = nn.id; }
+        else { md.segments.push({ ...s, id: s.id + 'r', a: nn.id, b: en.id, size: other }); s.b = nn.id; }
+        if (atStart) sa = other; else sb = other; if (!sa) sa = sb0; if (!sb) sb = sa0;
+      }
+      cones.push({ pa, pb, sa, sb, ra: SIZES[sa].od / 2, rb: SIZES[sb].od / 2, main: MAIN.includes(sa) || MAIN.includes(sb), tag: `${r.id} ${x.size}` });
+    } }
+}
+const subModel = keep => { const segs = md.segments.filter(keep), ids = new Set(segs.map(s => s.id)); return { ...md, segments: segs, parts: md.parts.filter(p => (!p.seg || ids.has(p.seg)) && !KIND_DRAWN.has(p.kind || '')) }; };
+const paint = (g, color) => { const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.5 }); g.traverse(o => { if (o.isMesh) o.material = mat; }); scene.add(g); return g; };
+const gMain = paint(buildScene(subModel(s => MAIN.includes(s.size))), 0x1f6feb);
+const gSb = paint(buildScene(subModel(s => !MAIN.includes(s.size))), 0x0fa3a3);
+const draftMain = [gMain], draftSb = [gSb];
+for (const c of cones) { const a = P(c.pa), b = P(c.pb), A = new THREE.Vector3(a.x, a.y, a.z), B = new THREE.Vector3(b.x, b.y, b.z), L = A.distanceTo(B);
+  const k = new THREE.Mesh(new THREE.CylinderGeometry(c.rb / 1000 * 1.02, c.ra / 1000 * 1.02, L, 32, 1, false), (c.main ? gMain : gSb).children[0].material);
+  k.position.copy(A).add(B).multiplyScalar(0.5); k.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize()); k.name = 'reducer ' + c.tag; (c.main ? gMain : gSb).add(k); c.mesh = k; }
+window.__cones = cones;
+const V3 = a => P(a), mm = v => v / 1000;
+const sizeOf = name => { if (/0[._]75/.test(name)) return '3/4'; const r = name.match(/(?:^|[\s_])(\d(?:[- ]1_2)?|[13]_[24])(?=\s*in|\(|\s*x|\s*\d{6,}|$)/); return r ? r[1].replace(/[- ]1_2/, '-1/2').replace('_', '/') : null; };
+const valveMat = new THREE.MeshStandardMaterial({ color: 0x3d4652, metalness: 0.4, roughness: 0.45 });
+const gValves = new THREE.Group();   // added to the skid group (STEP frame) once the templates exist
+const templates = [];
+function buildTemplates(root, U) {   // root = glb scene in STEP frame, U = glb units per mm
+  root.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const all = []; root.traverse(o => { if (!o.isMesh) return; let chain = ''; for (let p = o; p && p !== root; p = p.parent) chain += '/' + p.name;
+    const M = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld); const box = new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position).applyMatrix4(M);
+    all.push({ o, chain, M, box }); });
+  const runs = all.filter(x => /PIPE|FLANGE/i.test(x.chain) && !/^KS/.test(x.o.name));
+  for (const v of all) {
+    const kd = TKIND.find(([, re]) => re.test(v.chain)); if (!kd) continue;
+    // glb names are sanitised (spaces -> _, numbered), so take the original STEP name of the mesh at the same place
+    const vc0 = v.box.getCenter(new THREE.Vector3()).divideScalar(U).toArray();
+    const st = tree.meshes.reduce((a, x) => { const d = x.box.min.reduce((t, mn, k) => t + Math.abs((mn + x.box.max[k]) / 2 - vc0[k]), 0); return d < a.d ? { d, x } : a; }, { d: Infinity }).x;
+    const size = sizeOf(st ? st.name : v.o.name) || '3'; if (templates.some(t => t.kind === kd[0] && t.size === size)) continue;
+    // pipe axis + centre line from a touching pipe (long axis) or flange (thin axis)
+    const near = v.box.clone().expandByScalar(5 * U); let axis = -1, cl = null;
+    const cands = runs.filter(x => x.box.intersectsBox(near)).map(x => { const s = x.box.getSize(new THREE.Vector3()).toArray(); const ax = /PIPE/i.test(x.chain) ? s.indexOf(Math.max(...s)) : s.indexOf(Math.min(...s)); return { x, ax, c: x.box.getCenter(new THREE.Vector3()).toArray() }; });
+    const pick = kd[0] === 'psv' ? cands.find(q => q.ax === 2 && q.c[2] < v.box.min.z + 20 * U) || cands[0] : cands[0];   // PSV: inlet comes from below
+    if (!pick) continue; axis = pick.ax; cl = pick.c;
+    const vc = v.box.getCenter(new THREE.Vector3()).toArray(), mn = v.box.min.toArray(), mx = v.box.max.toArray();
+    const c = [0, 1, 2].map(k => (k === axis ? vc[k] : cl[k]));
+    const perp = [0, 1, 2].filter(k => k !== axis), asym = perp.map(k => (mx[k] - c[k]) - (c[k] - mn[k]));
+    const si = Math.abs(asym[0]) >= Math.abs(asym[1]) ? 0 : 1, stemAx = perp[si], stemSign = Math.sign(asym[si]) || 1;
+    const X = new THREE.Vector3().setComponent(axis, 1), Z = new THREE.Vector3().setComponent(stemAx, stemSign), Y = new THREE.Vector3().crossVectors(Z, X);
+    const toLocal = new THREE.Matrix4().makeBasis(X, Y, Z).invert().multiply(new THREE.Matrix4().makeTranslation(-c[0], -c[1], -c[2])).multiply(v.M);
+    const geo = v.o.geometry.clone().applyMatrix4(toLocal); geo.computeVertexNormals();
+    templates.push({ kind: kd[0], size, od: SIZES[size] ? SIZES[size].od : 89, geo, U });
+  }
+}
+// v7.19: reducers with the REAL reducer shapes from the STEP model (one template per size pair), instead of plain cones.
+// Template frame: X = axis from the large end to the small end, origin in the middle. The axis is found from the vertices:
+// the one whose two end rings have the radii of the two pipe sizes (the bounding box of a 3" x 2-1/2" reducer is a cube).
+const redT = {}, redNote = { real: 0, cone: [] };
+function buildReducers(root, U) {
+  root.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), all = [];
+  root.traverse(o => { if (!o.isMesh) return; const M = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld), box = new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position).applyMatrix4(M); all.push({ o, M, c: box.getCenter(new THREE.Vector3()).divideScalar(U).toArray(), s: box.getSize(new THREE.Vector3()).divideScalar(U).toArray() }); });
+  for (const x of tree.meshes) { const r = /REDUCER_CON-\d+ (.+?)_x(.+?) _S/.exec(x.name); if (!r) continue;
+    const big = SZ(r[1]), small = SZ(r[2]), key = big + 'x' + small; if (redT[key] || !SIZES[big] || !SIZES[small]) continue;
+    const xc = x.box.min.map((v, k) => (v + x.box.max[k]) / 2), xs = x.box.min.map((v, k) => x.box.max[k] - v);
+    const g0 = all.reduce((a, q) => { const d = q.c.reduce((t, v, k) => t + Math.abs(v - xc[k]) + Math.abs(q.s[k] - xs[k]), 0); return d < a.d ? { d, q } : a; }, { d: Infinity }); if (g0.d > 5) continue;
+    const geo = g0.q.o.geometry.clone().applyMatrix4(g0.q.M); geo.computeBoundingBox(); const bb = geo.boundingBox, pos = geo.attributes.position, c = bb.getCenter(new THREE.Vector3()).toArray(), mn = bb.min.toArray(), mx = bb.max.toArray();
+    let best = null;
+    for (let ax = 0; ax < 3; ax++) { const o2 = [0, 1, 2].filter(k => k !== ax), L = mx[ax] - mn[ax], end = [0, 0];
+      for (let i = 0; i < pos.count; i++) { const p = [pos.getX(i), pos.getY(i), pos.getZ(i)], t = (p[ax] - mn[ax]) / L, rr = Math.hypot(p[o2[0]] - c[o2[0]], p[o2[1]] - c[o2[1]]) / U; if (t < 0.03) end[0] = Math.max(end[0], rr); if (t > 0.97) end[1] = Math.max(end[1], rr); }
+      const lo = Math.min(...end), hi = Math.max(...end), err = Math.abs(hi - SIZES[big].od / 2) + Math.abs(lo - SIZES[small].od / 2);
+      if (!best || err < best.err) best = { ax, err, sign: end[0] > end[1] ? 1 : -1, L: L / U, rBig: hi, rSmall: lo }; }
+    const X = new THREE.Vector3().setComponent(best.ax, best.sign), Y = new THREE.Vector3().setComponent((best.ax + 1) % 3, 1), Z = new THREE.Vector3().crossVectors(X, Y);
+    geo.applyMatrix4(new THREE.Matrix4().makeBasis(X, Y, Z).invert().multiply(new THREE.Matrix4().makeTranslation(-c[0], -c[1], -c[2]))); geo.computeVertexNormals();
+    redT[key] = { geo, U, L: best.L, rBig: Math.round(best.rBig * 10) / 10, rSmall: Math.round(best.rSmall * 10) / 10, err: Math.round(best.err * 10) / 10 };
+  }
+}
+function placeReducers(sceneRoot) {
+  const gm = new THREE.Group(), gs = new THREE.Group(); sceneRoot.add(gm, gs); draftMain.push(gm); draftSb.push(gs);
+  for (const c of cones) { const bigA = c.ra > c.rb, key = (bigA ? c.sa : c.sb) + 'x' + (bigA ? c.sb : c.sa), t = redT[key];
+    if (!t) { redNote.cone.push(c.tag); continue; }
+    const pB = bigA ? c.pa : c.pb, pS = bigA ? c.pb : c.pa, d = new THREE.Vector3(pS[0] - pB[0], pS[1] - pB[1], pS[2] - pB[2]), len = d.length(); d.normalize();
+    const Y = new THREE.Vector3(Math.abs(d.x) < 0.9 ? 1 : 0, Math.abs(d.x) < 0.9 ? 0 : 1, 0); Y.addScaledVector(d, -Y.dot(d)).normalize(); const Z = new THREE.Vector3().crossVectors(d, Y);
+    const mesh = new THREE.Mesh(t.geo, c.mesh.material); mesh.matrixAutoUpdate = false; mesh.name = 'reducer ' + c.tag;
+    mesh.matrix.makeBasis(d, Y, Z).scale(new THREE.Vector3(len / t.L, 1.02, 1.02)).setPosition((pB[0] + pS[0]) / 2 * t.U, (pB[1] + pS[1]) / 2 * t.U, (pB[2] + pS[2]) / 2 * t.U);
+    (c.main ? gm : gs).add(mesh); c.mesh.visible = false; c.mesh.parent.remove(c.mesh); c.real = key; redNote.real++;
+  }
+  window._reducers = `reducer templates: ${Object.entries(redT).map(([k, t]) => `${k} (L ${Math.round(t.L)}, r ${t.rBig}/${t.rSmall})`).join(', ')} - real shape ${redNote.real}, cone ${redNote.cone.length}${redNote.cone.length ? ': ' + redNote.cone.join(', ') : ''}`; console.log(window._reducers);
+}
+const outDirOf = {}; for (const s of aiSpec) outDirOf[s.tag] = s.out;
+function placeValves() {
+  const placed = { n: 0, miss: [] };
+  for (const p of m.parts) {
+    if (!KIND_DRAWN.has(p.kind) || !p.seg) continue;
+    const s = m.segments.find(x => x.id === p.seg); if (!s) continue;
+    const vs = p.vsize || s.size, k = tkind(p.kind), want = SIZES[vs].od; let cand = templates.filter(t => t.kind === k);
+    if (k === 'globe' && want < 65 && templates.some(t => t.kind === 'gate')) cand = templates.filter(t => t.kind === 'gate');   // v7.13: small globes drawn with the gate body (see check.js envelope)
+    const d = new THREE.Vector3(...(p.dir || segDir(m, s))), c = pointOnSeg(m, s, p.at);
+    // v7.18: an angle PSV sits at a corner: its outlet follows the pipe that leaves the corner (was a point 300 mm further along the route)
+    let psvOut = null;
+    if (p.kind === 'psv') { const nn = [s.a, s.b].map(id => m.nodes.find(n => n.id === id)).sort((a, b) => Math.hypot(...a.p.map((v, i) => v - c[i])) - Math.hypot(...b.p.map((v, i) => v - c[i])))[0];
+      const o = m.segments.find(x => x !== s && (x.a === nn.id || x.b === nn.id)); if (o) { const q = m.nodes.find(n => n.id === (o.a === nn.id ? o.b : o.a)).p, v = q.map((t, i) => t - nn.p[i]), L = Math.hypot(...v); psvOut = v.map(t => t / L); } }
+    let st = new THREE.Vector3(...(psvOut || p.stem || (p.kind === 'psv' && outDirOf[p.tag] ? outDirOf[p.tag] : (Math.abs(d.z) > 0.7 ? [0, 1, 0] : [0, 0, 1]))));
+    st.addScaledVector(d, -st.dot(d)); if (st.lengthSq() < 1e-6) st.set(Math.abs(d.x) < 0.9 ? 1 : 0, Math.abs(d.x) < 0.9 ? 0 : 1, 0).addScaledVector(d, -(Math.abs(d.x) < 0.9 ? d.x : d.y)); st.normalize();
+    const Y = new THREE.Vector3().crossVectors(st, d), U0 = templates.length ? templates[0].U : 1;
+    if (!cand.length) {   // ball / bellows / separator: plain shape
+      const routeItem = routes.flatMap(r => r.placed).find(x => x.type === p.kind && Math.abs((x.vsize ? SIZES[x.vsize].od : 0) - want) < 1) || {};
+      const g = plainShape(p.kind, vs, routeItem.len); g.matrixAutoUpdate = false;
+      g.matrix.makeBasis(d, Y, st).scale(new THREE.Vector3(U0, U0, U0)).setPosition(c[0] * U0, c[1] * U0, c[2] * U0); gValves.add(g); placed.n++; continue; }
+    const t = cand.reduce((a, b) => (Math.abs(Math.log(b.od / want)) < Math.abs(Math.log(a.od / want)) ? b : a));
+    const sc = want / t.od;
+    // v7.18: the template origin is the middle of the body height; move the body so its outlet centre line meets the outlet pipe
+    if (p.kind === 'psv') { if (t.xOut === undefined) { t.geo.computeBoundingBox(); const zM = t.geo.boundingBox.max.z, pos = t.geo.attributes.position; let sx = 0, n = 0; for (let i = 0; i < pos.count; i++) if (pos.getZ(i) > zM * 0.92) { sx += pos.getX(i); n++; } t.xOut = n ? sx / n : 0; }
+      const sh = t.xOut * sc / t.U; for (let i = 0; i < 3; i++) c[i] -= d.getComponent(i) * sh; }
+    const mesh = new THREE.Mesh(t.geo, valveMat); mesh.matrixAutoUpdate = false;
+    mesh.matrix.makeBasis(d, Y, st).scale(new THREE.Vector3(sc, sc, sc)).setPosition(c[0] * t.U, c[1] * t.U, c[2] * t.U);
+    gValves.add(mesh); placed.n++;
+  }
+  return placed;
+}
+// real PSV / PRV positions (STEP) as small yellow rings (off by default), and a line from each AI part to its matched real part
+// v7: remaining clash spots from check.js (red), click a list entry to fly there
+const gClash = new THREE.Group(); scene.add(gClash);
+const clashMat = new THREE.MeshBasicMaterial({ color: 0xe0002a, transparent: true, opacity: 0.55, depthTest: false });
+for (const v of CK.v7.hard) { const s = new THREE.Mesh(new THREE.SphereGeometry(mm(70), 16, 12), clashMat); s.position.copy(V3(v.p)); s.renderOrder = 10; gClash.add(s); }
+document.querySelectorAll("[data-ck]").forEach(a => a.onclick = e => { e.preventDefault(); const v = CK.v7.hard[+a.dataset.ck], p = V3(v.p); controls.target.copy(p); camera.position.copy(p.clone().add(new THREE.Vector3(1.2, 1.0, 1.6))); controls.update(); });
+const gReal = new THREE.Group(); scene.add(gReal);
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xf2b705 });
+for (const r of realSpec) { const s = new THREE.Mesh(new THREE.TorusGeometry(mm(110), mm(7), 6, 32), ringMat); s.rotation.x = Math.PI / 2; s.position.copy(V3(r.p)); gReal.add(s); }
+const lineMat = new THREE.LineBasicMaterial({ color: 0x222222 });
+for (const q of match) gReal.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(q.a.p), V3(q.b.p)]), lineMat));
+const skid = new THREE.Group(); skid.rotation.x = -Math.PI / 2; scene.add(skid);   // STEP Z-up -> three Y-up, same mapping as pipe-geom P()
+// hosted copy: the shape file is stored without normals (23 MiB instead of 34, under the 32 MiB per-file limit); they are recomputed here
+const SKID_URL = 'out/skid-lite.glb';
+new GLTFLoader().load(SKID_URL, g => { g.scene.traverse(o => { if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals(); });
+  // classify by STEP assembly: anything under SPOOL ASSY (and loose gaskets) = actual piping, the rest = equipment + frame
+  const pipeMat = new THREE.MeshStandardMaterial({ color: 0xe8833a, transparent: true, opacity: 0.55, depthWrite: false });
+  const eqMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, transparent: true, opacity: 0.35, depthWrite: false });
+  g.scene.traverse(o => { if (!o.isMesh) return; let chain = ''; for (let p = o; p; p = p.parent) chain += '/' + p.name;
+    const isPipe = /SPOOL.?ASSY|GASKET/i.test(chain) && !/^KS/.test(o.name); /* KS D 3503 frame steel sits inside SPOOL ASSY in this STEP */ o.material = isPipe ? pipeMat : eqMat; (isPipe ? skidPipe : skidEquip).push(o); });
+  const sz = new THREE.Box3().setFromObject(g.scene).getSize(new THREE.Vector3()), U = Math.max(sz.x, sz.y, sz.z) > 100 ? 1 : 0.001;   // glb units per mm
+  buildTemplates(g.scene, U); const pv = placeValves(); g.scene.add(gValves); buildReducers(g.scene, U); placeReducers(g.scene);
+  // v7: valve envelopes (template bounding box in its own frame X = pipe axis, Z = stem, mm) for the router and check.js
+  const env = templates.map(t => { t.geo.computeBoundingBox(); const b = t.geo.boundingBox; return { kind: t.kind, size: t.size, od: t.od, min: b.min.toArray().map(v => Math.round(v / U)), max: b.max.toArray().map(v => Math.round(v / U)) }; });
+  window._env = env;
+  window._valves = (`valve templates: ${templates.map(t => t.kind + " " + t.size).join(", ")} - placed ${pv.n}${pv.miss.length ? ", no template: " + pv.miss.join(" ") : ""}`); console.log(window._valves);
+  skid.add(g.scene); applyVis(); document.title = "ready";
+});
+const skidPipe = [], skidEquip = [];
+const on = id => document.getElementById(id).checked;
+const applyVis = () => { skidEquip.forEach(o => o.visible = on('t-equip')); skidPipe.forEach(o => o.visible = on('t-pipe'));
+  draftMain.forEach(o => o.visible = on('t-draft')); draftSb.forEach(o => o.visible = on('t-sb'));
+  gValves.visible = on("t-spec"); gReal.visible = on("t-real"); gClash.visible = on("t-ck"); };
+for (const id of ['t-equip', 't-pipe', 't-draft', 't-sb', 't-spec', 't-real', 't-ck']) document.getElementById(id).onchange = applyVis;
+const resize = () => { const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+window.__cmp = { result, camera, controls, scene, md };
+</script></body></html>

@@ -1,0 +1,39 @@
+{
+  "format": "layout/1 (stage 2: small bore)",
+  "unit": "mm",
+  "source": "Nozzle flanges/couplings read from the STEP equipment assemblies (HS2602 heater, HS2603 cooler, V-8611). Roles matched by Claude from P&ID nozzle size + order. V-8612 catch pot and P-8612 pump have no nozzle parts in the STEP: ports placed by Claude (marked guess).",
+  "bounds": { "min": [-2700, -1500, 40], "max": [2150, 1500, 5400] },
+  "boundsNote": "inside the frame on +X (members 2175..2250); -X stays open for the CW / safety-zone tie-ins as in stage 1",
+  "obstacles": [
+    { "id": "HE-8611", "min": [-2210, 139, -59], "max": [456, 660, 820] },
+    { "id": "E-8611", "min": [-2160, 858, -59], "max": [474, 1464, 830] },
+    { "id": "P-8611A", "min": [-1729, -1205, 0], "max": [-673, -835, 574] },
+    { "id": "P-8611B", "min": [-1729, -505, 0], "max": [-673, -135, 574] },
+    { "id": "V-8611", "min": [-2004, 459, 3150], "max": [-96, 1240, 4130] },
+    { "id": "V-8611 legs", "min": [-2004, 459, 2650], "max": [-96, 1240, 2700] },
+    { "id": "P-8612", "min": [1185, 665, 9], "max": [1455, 1205, 209] },
+    { "id": "V-8612", "min": [610, -1250, 9], "max": [1318, -342, 317] },
+    { "id": "frame-base", "min": [-2250, -1500, -150], "max": [2250, 1500, 0] }
+  ],
+  "ports": {
+    "HE-8611.N4":  { "p": [-395, 220, 156],   "d": [0, -1, 0], "size": "3/4", "role": "drain (flange on equipment, -Y)" },
+    "HE-8611.PSV": { "p": [-325, 400, 866],   "d": [0, 0, 1],  "size": "1-1/2", "role": "PSV-104A/B inlet" },
+    "E-8611.N5":   { "p": [-590, 1000, 188],  "d": [0, -1, 0], "size": "3/4", "role": "drain" },
+    "E-8611.N7a":  { "p": [-335, 1150, 1200], "d": [0, 0, 1],  "size": "1-1/2", "role": "PSV-101A (gate inside equipment scope)" },
+    "E-8611.N7b":  { "p": [-15, 1150, 1200],  "d": [0, 0, 1],  "size": "1-1/2", "role": "PSV-101B" },
+    "E-8611.N8a":  { "p": [-2210, 1310, 1061], "d": [0, 0, 1], "size": "1-1/2", "role": "PSV-102A (CW side)" },
+    "E-8611.N8b":  { "p": [-2210, 990, 1061], "d": [0, 0, 1],  "size": "1-1/2", "role": "PSV-102B (CW side)" },
+    "V-8611.N1":   { "p": [-1570, 850, 4301], "d": [0, 0, 1],  "size": "1", "role": "top 1in - expansion line to air separator" },
+    "V-8611.N2":   { "p": [-1390, 850, 4301], "d": [0, 0, 1],  "size": "1/2", "role": "N2 blanket" },
+    "V-8611.N6":   { "p": [-530, 850, 4301],  "d": [0, 0, 1],  "size": "3/4", "role": "PSV-105A/B inlet" },
+    "V-8611.N9":   { "p": [-350, 850, 4301],  "d": [0, 0, 1],  "size": "3/4", "role": "oil filling inlet (from P-8612)" },
+    "V-8611.N5":   { "p": [-1525, 850, 3180], "d": [0, 0, -1], "size": "1-1/2", "role": "bottom outlet to return header" },
+    "P-8612.S":    { "p": [1185, 1150, 85],   "d": [-1, 0, 0], "size": "3/4", "role": "filling pump suction (guess: casing end)" },
+    "P-8612.D":    { "p": [1455, 1150, 85],   "d": [1, 0, 0],  "size": "3/4", "role": "filling pump discharge (guess)" },
+    "V-8612.IN":   { "p": [964, -796, 317],   "d": [0, 0, 1],  "size": "2", "role": "catch pot top inlet (guess)" },
+    "V-8612.OUT":  { "p": [964, -342, 60],    "d": [0, 1, 0],  "size": "3/4", "role": "catch pot bottom outlet (guess)" },
+    "BL-N2S":      { "p": [-510, -551, 3150], "d": [-1, 0, 0], "size": "3/4", "role": "N2 SUPPLY tie-in" },
+    "BL-N2V":      { "p": [-510, 30, 3150],   "d": [-1, 0, 0], "size": "3/4", "role": "N2 VENT tie-in" },
+    "BL-SAFE":     { "p": [-2496, 1450, 2076], "d": [0, 0, -1], "size": "2", "role": "SAFETY ZONE tie-in (CW PSV outlet)" }
+  }
+}
