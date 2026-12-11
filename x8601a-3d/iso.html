@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>X-8601A 배관 AI 초안 아이소 도면</title>
+<meta name="claude:search" content="배관 P&ID와 사양서로 자동 생성한 설계 초안의 기호 아이소 도면 모음. 라인별 A3 시트에 단선 배관, 밸브 기호, 치수, 자재표가 그려진다. 위쪽 목록에서 라인을 고르거나 전체 시트를 넘겨 본다. Piping isometric drawing sheets.">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e9ecef; color: #111; font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  .toolbar { position: sticky; top: 0; z-index: 1; background: #fff; border-bottom: 1px solid #ccc; padding: 10px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+  .toolbar button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 0; background: #0b5cad; color: #fff; font-weight: 600; cursor: pointer; }
+  .toolbar button.sec { background: #fff; color: #0b5cad; border: 1px solid #ccc; font-weight: 500; }
+  .toolbar a { color: #0b5cad; }
+  .toolbar .hint { color: #555; }
+  .sheet { display: block; width: min(100% - 16px, 1400px); height: auto; margin: 12px auto; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  .toolbar select { font: inherit; padding: 7px 8px; border-radius: 8px; border: 1px solid #ccc; max-width: 340px; }
+  #err { color: #c0392b; padding: 16px; }
+  #err:empty { display: none; }
+  @page { size: A3 landscape; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .toolbar, #err { display: none; }
+    .sheet { width: 420mm; height: 297mm; margin: 0; box-shadow: none; page-break-after: always; break-after: page; }
+  }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button onclick="print()">🖨 PDF로 저장 / 인쇄</button>
+  <button class="sec" id="b-svg">⬇ SVG 내려받기</button>
+  <a id="b-edit">✏️ 편집</a>
+  <span id="nav" hidden><button class="sec" id="b-prev">◀</button> <select id="sel"></select> <button class="sec" id="b-next">▶</button></span>
+  <a href="index.html?view=draft">🧪 3D로 보기</a> <a href="../index.html">← 모델 목록</a>
+  <span class="hint">인쇄 창에서 "PDF로 저장", 용지 A3 가로, 배율 100%(기본값)를 고르세요.</span>
+</div>
+<div id="err"></div>
+<div id="sheets"></div>
+<script type="module">
+import { SIZES, PART_NAMES, node, seg, segsAt, segLen, segDir, pointOnSeg, bendAngle, warnings, bom, other, dirAway } from '../pipe-model.js';
+import './router.js';   // adds 2-1/2" to SIZES
+import { loadLine } from '../pipe-store.js';
+
+const $ = id => document.getElementById(id);
+const id = new URLSearchParams(location.search).get('line') || 'pid-ai-draft';
+$('b-edit').href = `../editor.html?line=${encodeURIComponent(id)}`; if (id === 'pid-ai-draft') $('b-edit').style.display = 'none';   // the draft is not one of the editable lines
+
+const Q = new URLSearchParams(location.search); let RT = Q.get('route') || decodeURIComponent(location.hash.slice(1)) || 'all';   // hosted page: the route comes from the #hash
+const newSheet = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'sheet'); s.setAttribute('viewBox', '0 0 420 297'); $('sheets').appendChild(s); return s; };
+// v7.11: the AI draft is one sheet per line (as real isometrics are), small instrument / drain taps on their parent's sheet.
+// ?route=<id> one line (default: the first) · ?route=all every sheet (for printing) · ?route=overview the whole skid without dimensions
+const DESC = { globe: '글로브 밸브', gate: '게이트 밸브', ball: '볼 밸브', check: '체크 밸브', psv: '안전밸브', prv: '감압 밸브', pcv: '압력 조절 밸브', fcv: '유량 조절 밸브',
+  tcv3way: '3방 온도 조절 밸브', strainer: 'Y 스트레이너', sightglass: '사이트 글라스', bellows: '벨로즈 (신축 이음)', sep: '에어 세퍼레이터', orifice: '오리피스 플랜지', flange: '플랜지 (RF)', reducer: '리듀서' };
+async function draft() {
+  const [m, routes] = await Promise.all(['out/draft-model.json', 'out/draft-routes.json'].map(u => fetch(u, { cache: 'no-store' }).then(r => r.json())));
+  const byId = new Map(routes.map(r => [r.id, r]));
+  const rootOf = r => { let x = r, n = 0; while (x.tap && x.startJoin && byId.get(x.startJoin.route) && n++ < 5) x = byId.get(x.startJoin.route); return x.id; };
+  const groups = []; for (const r of routes) { const g = rootOf(r); let G = groups.find(x => x.id === g); if (!G) groups.push(G = { id: g, members: [] }); G.members.push(r.id); }
+  // v7.12: piping material specification (client document, local pms.json): class by service, item text by class + size
+  const PMS = await fetch('pms.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const inch = s => String(s).split('-').reduce((t, p) => t + (p.includes('/') ? p.split('/')[0] / p.split('/')[1] : +p), 0);
+  const classOf = gid => (!PMS ? null : /^(CWS|CWR|CW-BYP|PSV102)/.test(gid) ? 'A1C' : /^N2/.test(gid) ? 'A2C' : 'A6C');   // chilled water / nitrogen / hot oil (incl. its drains and reliefs)
+  const pick = (list, size) => { const v = inch(size), e = (list || []).find(x => v >= x[0] - 1e-6 && v <= x[1] + 1e-6); return e || null; };
+  const NOSPEC = { psv: 1, prv: 1, pcv: 1, fcv: 1, tcv3way: 1, strainer: 1, sightglass: 1, bellows: 1, sep: 1, orifice: 1 };   // instruments / specials: data sheet items, not in the PMS
+  const specFn = cls => { const C = cls && PMS.classes[cls]; if (!C) return undefined;
+    return (kind, size) => { const s0 = String(size).split('x')[0];
+      if (kind === 'pipe') { const e = pick(C.pipe, s0); return e ? 'PIPE, ' + e[2] : `${cls} 사양에 없음 (관경)`; }
+      if (kind === 'fitting' || kind === 'reducer') { const e = pick(C.fitting, s0); return e ? e[2] : `${cls} 사양에 없음 (관경)`; }
+      if (kind === 'flange') { const e = pick(C.flange, s0); return e ? `FLANGE, ${e[2]} · GASKET ${C.gasket} · ${C.bolt}` : `${cls} 사양에 없음 (관경)`; }
+      if (NOSPEC[kind]) return '사양서 대상 아님 (계기·특수품, 데이터시트 기준)';
+      const e = pick((C.valves || {})[kind], s0); return e ? `${e[2]} · ${e[3]}` : `${cls} 사양에 없음: 이 등급의 밸브는 ${Object.keys(C.valves).join(', ')}뿐`; }; };
+  // branch fitting by the PMS branch table (header x branch): tee / reducing tee / sockolet / set-on branch weld
+  const branchRow = (h, b, v) => { const BT = PMS && PMS.branch, row = BT && BT.table[h], code = row && row[BT.sizes.indexOf(b)];
+    return [code ? '분기 ' + BT.names[code] : '분기 (티 또는 올렛)', h === b ? h + '"' : `${h}"×${b}"`, v + ' EA', code ? `사양서 분기표: 모관 ${h}" × 지관 ${b}" → ${code}` : BT ? '사양서 분기표에 없는 조합' : undefined]; };
+  const itemRows = (ids, clsOf) => { const cnt = new Map();
+    for (const rid of ids) { const r = byId.get(rid), sp = specFn(clsOf(rid)); for (const x of r.placed) { if (!DESC[x.type]) continue;
+      const raw = x.type === 'reducer' || x.type === 'psv' ? x.size : x.vsize || x.size || r.size, size = raw.replace('x', '"×');
+      const key = DESC[x.type] + (x.tag ? ' ' + x.tag : '') + '|' + size + '|' + ((sp && sp(x.type, raw)) || ''); cnt.set(key, (cnt.get(key) || 0) + 1); } }
+    return [...cnt].map(([k, v]) => { const [d, s, t] = k.split('|'); return [d, s + '"', v + ' EA', t || undefined]; }); };
+  const sub = G => { const ids = new Set(G.members), segs = m.segments.filter(s => ids.has(s.note)), used = new Set(segs.flatMap(s => [s.a, s.b])), sset = new Set(segs.map(s => s.id));
+    const deg = nid => segs.filter(s => s.a === nid || s.b === nid).length;
+    const cls = classOf(G.id), conn = [], rows = itemRows(G.members, () => cls), br = new Map(), BT = PMS && PMS.branch;
+    for (const nid of used) { const ext = m.segments.filter(s => (s.a === nid || s.b === nid) && !sset.has(s.id)); if (!ext.length) continue;
+      const names = [...new Set(ext.map(s => s.note))]; { const e0 = ext[0], q = node(m, e0.a === nid ? e0.b : e0.a).p, p0 = node(m, nid).p, v = q.map((x, i) => x - p0[i]), L = Math.hypot(...v) || 1;   // v7.24: the leg that continues on another sheet (size + direction) for the tee symbol
+        conn.push({ p: p0, text: '↔ ' + names.join(', '), size: e0.size, dir: v.map(x => x / L) }); }
+      if (deg(nid) === 2 && !valvePort(m, nid)) { const run = segs.find(s => s.a === nid || s.b === nid).size, k = `${run}"×${ext[0].size}`; br.set(k, (br.get(k) || 0) + 1); } }
+    for (const [k, v] of br) { const [h, b] = k.split('"×'); rows.push(branchRow(h, b, v)); }
+    // v7.15: bill of material in the format of the issued isometrics (SPEC / ITEM / SIZE / QT'Y / DESCRIPTION, wording of the PMS),
+    // with the flanges, gaskets and bolts of every flanged valve / instrument and of the free pipe ends (assumption: ends are flanged)
+    const Dx = t => String(t).replace(/,/g, '').replace(/ \/ /g, ' '), CC = cls && PMS.classes[cls];
+    const flanged = (kind, size) => (NOSPEC[kind] ? kind !== 'orifice' : / RF/.test((pick(((CC || {}).valves || {})[kind], String(size).split('x')[0]) || [])[2] || ''));
+    const VNAME = { psv: 'PSV', prv: 'PRV', pcv: 'PCV', fcv: 'FCV', tcv3way: 'TCV (3-WAY)', strainer: 'Y-STRAINER', sightglass: 'SIGHT GLASS', bellows: 'EXP. BELLOWS', sep: 'AIR SEPARATOR', orifice: 'ORIFICE FLG' };
+    const BOLT = { '1/2': [4, '1/2"'], '3/4': [4, '1/2"'], '1': [4, '1/2"'], '1-1/2': [4, '1/2"'], '2': [4, '5/8"'], '2-1/2': [4, '5/8"'], '3': [4, '5/8"'], '4': [8, '5/8"'], '6': [8, '3/4"'] };   // ASME B16.5 class 150
+    const bom5 = !CC ? null : b => { const R = [], put = (item, size, qty, desc, bad) => R.push([cls, item, size, qty, desc, bad]), fit = s => { const e = pick(CC.fitting, s); return e ? Dx(e[2]) : null; };
+      for (const [k, v] of Object.entries(b.pipe)) { const e = pick(CC.pipe, k); put('PIPE', `${k}"`, `${(v / 1000).toFixed(1)}M`, e ? Dx(e[2]) : `NOT IN ${cls}`, !e); }
+      for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); put(`${a}° ELBOW`, `${sz}"`, `${v}EA`, fit(sz) || `NOT IN ${cls}`, !fit(sz)); }
+      const tee = (h, bz, v) => { const BT = PMS.branch, row = BT.table[h], code = (row && row[BT.sizes.indexOf(bz)]) || (h === bz ? 'T' : 'S'), nm = { T: 'TEE', RT: 'RED. TEE', S: 'SOCKOLET', W: 'WELDOLET', N: 'BRANCH WELD' }[code] || 'TEE';
+        put(nm, h === bz ? `${h}"` : `${h}"x${bz}"`, `${v}EA`, code === 'N' ? 'SET-ON, NO PAD (PMS BRANCH TABLE)' : fit(code === 'S' || code === 'W' ? bz : h) || `NOT IN ${cls}`); };
+      for (const [k, v] of Object.entries(b.tees)) { const [h, bz] = k.split('×'); tee(h, bz || h, v); }
+      for (const [k, v] of br) { const [h, bz] = k.split('"×'); tee(h, bz, v); }
+      const cnt = new Map(), fl = new Map(), inc = (mp, k, n = 1) => mp.set(k, (mp.get(k) || 0) + n);
+      for (const rid of G.members) { const r = byId.get(rid);
+        for (const x of r.placed) { if (!DESC[x.type]) continue; const raw = x.type === 'reducer' || x.type === 'psv' ? x.size : x.vsize || x.size || r.size, s0 = raw.split('x')[0];
+          if (x.type === 'reducer') { const [a, c] = raw.split('x'), big = inch(a) >= inch(c) ? a : c, sm = big === a ? c : a; inc(cnt, `REDUCER|${big}"x${sm}"|${fit(big) || 'NOT IN ' + cls}`); continue; }
+          if (x.type === 'flange') { inc(fl, s0); continue; }
+          if (NOSPEC[x.type]) inc(cnt, `${x.tag ? x.tag : VNAME[x.type]}|${raw.replace('x', '"x')}"|DATA SHEET`);
+          else { const e = pick((CC.valves || {})[x.type], s0), t = e ? e[2].split(',').map(s => s.trim()) : null; inc(cnt, e ? `${t[0].replace('BELLOWS SEAL', 'B/S')} V/V|${s0}"|${Dx(t.slice(1).join(' '))}` : `${x.type.toUpperCase()} V/V|${s0}"|NOT IN ${cls}`); }
+          if (flanged(x.type, raw)) for (const s of x.type === 'psv' ? raw.split('x') : [s0, s0]) inc(fl, s); }
+        for (const [jn, end] of [[r.startJoin, 0], [r.endJoin, 1]]) { if (jn && byId.get(jn.route)) continue; const p = r.poly[end ? r.poly.length - 1 : 0];
+          const sg = segs.find(s => s.note === rid && [s.a, s.b].some(n => Math.hypot(...node(m, n).p.map((v, k) => v - p[k])) < 15)); inc(fl, sg ? sg.size : r.size); } }
+      for (const [k, v] of cnt) { const [item, size, desc] = k.split('|'); put(item, size, `${v}EA`, desc, /NOT IN/.test(desc)); }
+      const order = [...fl].sort((a, c) => inch(c[0]) - inch(a[0])), bolts = new Map();
+      for (const [s, v] of order) { const e = pick(CC.flange, s); put('FLANGE', `${s}"`, `${v}EA`, e ? Dx(e[2]) : `NOT IN ${cls}`, !e); }
+      for (const [s, v] of order) put('GASKET', `${s}"`, `${v}EA`, Dx(CC.gasket));
+      for (const [s, v] of order) { const q = BOLT[s] || [4, '5/8"']; inc(bolts, q[1], q[0] * v); }
+      for (const [d, v] of bolts) put('BOLT/NUT', d, `${v}EA`, Dx(CC.bolt));
+      return R; };
+    // size changes inside this sheet: each must sit on a reducer or an angle PSV of the route (else it is flagged in red)
+    const sizeMarks = [], notElbow = [], ptAt = (r, s) => { let acc = 0; for (let i = 0; i + 1 < r.poly.length; i++) { const v = r.poly[i + 1].map((x, k) => x - r.poly[i][k]), L = Math.hypot(...v); if (s <= acc + L + 1e-6) return { p: r.poly[i].map((x, k) => x + v[k] / L * (s - acc)), d: v.map(x => x / L) }; acc += L; } return { p: r.poly[r.poly.length - 1], d: [1, 0, 0] }; };
+    for (const nid of used) { const ss = segs.filter(s => s.a === nid || s.b === nid); if (ss.length !== 2 || ss[0].size === ss[1].size) continue;
+      const p = node(m, nid).p, r = byId.get(ss[0].note), legs = ss.map(s => { const q = node(m, s.a === nid ? s.b : s.a).p, v = q.map((x, k) => x - p[k]), L = Math.hypot(...v); return v.map(x => x / L); });
+      const it = r.placed.filter(x => x.type === 'reducer' || x.type === 'psv').map(x => ({ x, ...ptAt(r, x.s) })).map(y => ({ ...y, dist: Math.hypot(...y.p.map((v, k) => v - p[k])) })).sort((a, b) => a.dist - b.dist)[0];
+      const bent = legs[0].reduce((t, v, k) => t + v * legs[1][k], 0) > -0.999, sz = s => s.replace('x', '"×') + '"';
+      if (it && it.dist < 40 && it.x.type === 'psv') { sizeMarks.push({ kind: 'psv', p, legs: inch(ss[0].size) <= inch(ss[1].size) ? legs : [legs[1], legs[0]], text: `${it.x.tag || 'PSV'} ${sz(it.x.size)}` }); if (bent) notElbow.push(`${segsAt(m, nid)[0].size}|90`); }
+      else if (it && it.dist < 40 && !bent) sizeMarks.push({ kind: 'reducer', p, d: it.d, grow: inch(it.x.size.split('x')[1]) > inch(it.x.size.split('x')[0]), text: `RED. ${sz(it.x.size)}` });
+      else sizeMarks.push({ kind: 'bad', p, text: `관경 ${ss[0].size}"→${ss[1].size}" 리듀서 없음` }); }
+    const seen = new Set();   // a tap keeps its name once, at its free end
+    const segs2 = segs.map(s => { const s2 = { ...s }; delete s2.note; if (s.note !== G.id && !seen.has(s.note) && (deg(s.a) === 1 || deg(s.b) === 1)) { s2.note = s.note; seen.add(s.note); } return s2; });
+    const r0 = byId.get(G.id), d0 = n => Math.hypot(...n.p.map((v, k) => v - r0.poly[0][k]));
+    const nodes = m.nodes.filter(n => used.has(n.id)).sort((a, b) => d0(a) - d0(b));   // "시작" = the line's own start
+    return { model: { ...m, name: `${G.id}${r0.lines && r0.lines !== G.id ? ' (' + r0.lines + ')' : ''}`, nodes, segments: segs2, parts: m.parts.filter(p => p.seg && sset.has(p.seg)), service: cls ? `${cls} · ${PMS.classes[cls].rating} · ${PMS.classes[cls].design}` : '', notes: ['AI 초안 (제작용 아님)', cls ? `배관 등급 ${cls}: ${PMS.classes[cls].service}. 부식 여유 ${PMS.classes[cls].ca}, 검사 ${PMS.classes[cls].inspection}` : '', G.members.length > 1 ? '함께 그린 소구경 분기: ' + G.members.slice(1).join(', ') : ''].filter(Boolean) }, conn, rows, sizeMarks, notElbow, bom5, flanged: p => flanged(p.kind, p.vsize || ''), spec: specFn(cls), teeRow: (k, v) => { const [h, b = h] = k.split('×'); return branchRow(h, b, v); } }; };
+  if (!RT) RT = groups[0].id;
+  const sel = $('sel'); $('nav').hidden = false;
+  sel.innerHTML = `<option value="overview">전체 개요 (치수 없음)</option><option value="all">모든 시트 (인쇄용, ${groups.length}장)</option>` + groups.map((G, i) => `<option value="${G.id}">${i + 1}. ${G.id}${G.members.length > 1 ? ' +' + (G.members.length - 1) : ''}</option>`).join('');
+  sel.value = RT; const go = v => { location.hash = v; location.reload(); }; sel.onchange = () => go(sel.value);
+  const gi = groups.findIndex(G => G.id === RT); $('b-prev').onclick = () => go(groups[(gi - 1 + groups.length) % groups.length].id); $('b-next').onclick = () => go(groups[(Math.max(gi, 0) + 1) % groups.length].id);
+  if (RT === 'overview') { draw({ ...m, segments: m.segments.map(s => { const s2 = { ...s }; delete s2.note; return s2; }) }, false, newSheet(), { overview: true, rows: itemRows(routes.map(r => r.id), rid => classOf(rootOf(byId.get(rid)))), sheet: '전체 개요' }); document.title = `${m.name} 아이소 (개요)`; return; }
+  const list = RT === 'all' ? groups : groups.filter(G => G.id === RT); if (!list.length) throw new Error(`라인 ${RT} 없음`);
+  for (const G of list) { const S = sub(G); draw(S.model, false, newSheet(), { conn: S.conn, rows: S.rows, sizeMarks: S.sizeMarks, notElbow: S.notElbow, bom5: S.bom5, flanged: S.flanged, spec: S.spec, teeRow: S.teeRow, teeTag: PMS && PMS.branch ? (h, bz) => { const BT = PMS.branch, row = BT.table[h], code = (row && row[BT.sizes.indexOf(bz)]) || (h === bz ? 'T' : 'S'); return { T: 'TEE', RT: 'R.TEE', S: 'SOL.', W: 'WOL.', N: 'BR.WELD' }[code] || 'TEE'; } : undefined, sheet: `시트 ${groups.indexOf(G) + 1} / ${groups.length}` }); }
+  document.title = RT === 'all' ? `${m.name} 아이소 (전체 ${groups.length}장)` : `${RT} 아이소 도면`;
+}
+try {
+  if (id === 'pid-ai-draft') await draft();
+  else { const { model: m, edited } = await loadLine(id); draw(m, edited, newSheet()); }
+} catch (e) { $('err').textContent = '도면을 만들지 못했습니다: ' + (e.message || e); console.error(e); }
+
+// v7.26: a branch that leaves from the middle of a valve body (3-way valve's third port, strainer drain) is a port of that item, not a tee or sockolet
+function valvePort(m, nid) { const n = node(m, nid); return m.parts.some(p => p.type === 'valve' && p.seg && seg(m, p.seg) && (seg(m, p.seg).a === nid || seg(m, p.seg).b === nid) && Math.hypot(...pointOnSeg(m, seg(m, p.seg), p.at).map((v, i) => v - n.p[i])) < 60); }
+function draw(m, edited, svg, o = {}) {
+  const out = [];
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const f = v => (Math.round(v * 100) / 100).toString();
+  const fmt = v => Math.round(v).toLocaleString('en-US');
+  const FONT = 'font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"';
+  if (!o.sheet) document.title = `${m.name} 아이소 도면`;
+
+  // ---- sheet layout (mm) ----
+  const AREA = { x: 16, y: 16, w: 282, h: 265 };   // drawing area
+  const COLX = 306, COLW = 98;                        // right column
+  out.push(`<rect x="8" y="8" width="404" height="281" fill="none" stroke="#000" stroke-width="0.5"/>`);
+  out.push(`<line x1="${COLX - 4}" y1="8" x2="${COLX - 4}" y2="289" stroke="#000" stroke-width="0.35"/>`);
+
+  // ---- isometric projection: E up-right, N up-left, EL up (like the received drawings) ----
+  const C30 = Math.cos(Math.PI / 6), S30 = 0.5;
+  const iso = p => [(p[0] - p[1]) * C30, -(p[0] + p[1]) * S30 - p[2]];
+  const pts = m.nodes.map(n => iso(n.p));
+  const minX = Math.min(...pts.map(p => p[0])), maxX = Math.max(...pts.map(p => p[0]));
+  const minY = Math.min(...pts.map(p => p[1])), maxY = Math.max(...pts.map(p => p[1]));
+  const PAD = 18, s = Math.min((AREA.w - 2 * PAD) / Math.max(maxX - minX, 1), (AREA.h - 2 * PAD) / Math.max(maxY - minY, 1));
+  const ox = AREA.x + AREA.w / 2 - (minX + maxX) / 2 * s, oy = AREA.y + AREA.h / 2 - (minY + maxY) / 2 * s;
+  const P = p => { const q = iso(p); return [ox + q[0] * s, oy + q[1] * s]; };
+  const sub2 = (a, b) => [a[0] - b[0], a[1] - b[1]], len2 = a => Math.hypot(a[0], a[1]);
+  const unit2 = a => { const l = len2(a) || 1; return [a[0] / l, a[1] / l]; };
+  const along = (c, u, k) => [c[0] + u[0] * k, c[1] + u[1] * k];
+  // normal on the "upper" (or right, for vertical lines) side
+  const sideN = u => { let n = [-u[1], u[0]]; if (n[1] > 0.05 || (Math.abs(n[1]) <= 0.05 && n[0] < 0)) n = [-n[0], -n[1]]; return n; };
+  const angleOf = u => { let a = Math.atan2(u[1], u[0]) * 180 / Math.PI; if (a > 90) a -= 180; if (a <= -90) a += 180; return a; };
+
+  // ---- text placement with simple collision avoidance ----
+  const boxes = [[AREA.x, AREA.y, AREA.x + 34, AREA.y + 24]];   // v7.27: the north arrow corner is taken, labels keep out of it
+  const textBox = (x, y, txt, size, rot) => {
+    const w = txt.length * size * 0.58 + 0.6, h = size * 1.15, r = rot * Math.PI / 180;
+    const cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
+    const bw = w * cs + h * sn, bh = w * sn + h * cs;
+    return [x - bw / 2, y - bh / 2, x + bw / 2, y + bh / 2];
+  };
+  const hits = b => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  // tries the candidate centers in order, returns the first free one (or the first)
+  // v7.27: labels also keep clear of the pipes. Order of preference: a listed position that is free, then the listed positions nudged
+  // around, then the one that covers the least. Bold text is measured wider (it used to run into the EL text next to it).
+  const onPipe = b => m.segments.some(sg => { const a = P(node(m, sg.a).p), e = P(node(m, sg.b).p), N = Math.ceil(len2(sub2(e, a)) / 0.8) + 1; for (let i = 0; i <= N; i++) { const x = a[0] + (e[0] - a[0]) * i / N, y = a[1] + (e[1] - a[1]) * i / N; if (x > b[0] - 0.5 && x < b[2] + 0.5 && y > b[1] - 0.5 && y < b[3] + 0.5) return true; } return false; }) ? 1 : 0;
+  const placeText = (cands, txt, size, rot, attrs = '') => {
+    const wide = /font-weight/.test(attrs) ? 1.14 : 1, box = c => { const b = textBox(...c, txt, size, rot), g = (b[2] - b[0]) * (wide - 1) / 2; return [b[0] - g, b[1], b[2] + g, b[3]]; };
+    const score = b => (hits(b) ? 2 : 0) + (inArea(b) ? 0 : 4) + (rot ? 0 : onPipe(b));
+    const all = rot ? cands : [...cands, ...[[0, -3.5], [0, 3.5], [5, 0], [-5, 0], [0, -7], [0, 7], [8, -3.5], [-8, -3.5], [8, 3.5], [-8, 3.5], [0, -11], [0, 11], [14, 0], [-14, 0]].flatMap(d => cands.map(c => [c[0] + d[0], c[1] + d[1]]))];
+    let pick = all[0], bx = box(pick), best = score(bx);
+    for (const c of all) { if (!best) break; const b = box(c), sc = score(b); if (sc < best) { pick = c; bx = b; best = sc; } }
+    boxes.push(bx);
+    out.push(`<text x="${f(pick[0])}" y="${f(pick[1])}" font-size="${size}" text-anchor="middle" dominant-baseline="central" ${FONT} transform="rotate(${f(rot)} ${f(pick[0])} ${f(pick[1])})" ${attrs}>${esc(txt)}</text>`);
+    return pick;
+  };
+  const inArea = b => b[0] >= AREA.x && b[2] <= AREA.x + AREA.w && b[1] >= AREA.y && b[3] <= AREA.y + AREA.h;
+
+  // ---- pipes ----
+  const sw = size => (SIZES[size].od >= 160 ? 0.9 : SIZES[size].od >= 55 ? 0.6 : 0.4);
+  for (const sg of m.segments) {
+    const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p);
+    out.push(`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="#000" stroke-width="${sw(sg.size)}" stroke-linecap="round"/>`);
+  }
+  // v7.24 tees like the issued ISOs (and the public app's sheet): a thick fitting body on each leg with a weld tick at its end,
+  // one callout per size such as 1.1/2"x3/4" R.TEE (TYP.3). Before, this research copy drew only a dot.
+
+  const teeTag = o.teeTag || ((h, bz) => (h === bz ? 'TEE' : 'R.TEE')), fmtSz = z => z.replace('-', '.');
+  const teeCallouts = [], teeCount = {}, teeSeen = new Set();
+  for (const n of m.nodes) { const c = P(n.p), cn = (o.conn || []).find(q => q.p === n.p && q.dir);
+    const legs = segsAt(m, n.id).map(sg => ({ u: unit2(sub2(P(node(m, other(sg, n.id)).p), c)), size: sg.size, near: Math.min(len2(sub2(P(node(m, other(sg, n.id)).p), c)), ...m.parts.filter(p => p.seg === sg.id).map(p => len2(sub2(P(pointOnSeg(m, sg, p.at)), c)) - 3.2)) }));
+    if (cn) legs.push({ u: unit2(sub2(P(n.p.map((v, i) => v + cn.dir[i] * 100)), c)), size: cn.size, ext: true });
+    if (legs.length < 3 || valvePort(m, n.id)) continue; if (cn) cn.tee = true;
+    const szs = legs.map(l => l.size).sort((a, b) => SIZES[b].od - SIZES[a].od), h = szs[0], bz = szs[szs.length - 1], tag = teeTag(h, bz), olet = h !== bz && !/TEE/.test(tag);
+    for (const l of legs) {   // v7.25: body and weld tick on all three legs, also for a sockolet (user request: every branch shows marks in all three directions)
+      const bl = Math.max(1, Math.min(2.4, (l.near ?? 9) - 0.6)), e = along(c, l.u, bl), nn = [-l.u[1], l.u[0]], bw = Math.min(sw(l.size) * 2.6, 1.5), t1 = along(e, nn, 1.3), t2 = along(e, nn, -1.3);
+      out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(e[0])}" y2="${f(e[1])}" stroke="#000" stroke-width="${f(bw)}" stroke-linecap="butt"/>`);
+      out.push(`<line x1="${f(t1[0])}" y1="${f(t1[1])}" x2="${f(t2[0])}" y2="${f(t2[1])}" stroke="#000" stroke-width="0.3"/>`);
+      boxes.push([Math.min(c[0], e[0]) - 1, Math.min(c[1], e[1]) - 1, Math.max(c[0], e[0]) + 1, Math.max(c[1], e[1]) + 1]);   // v7.27: labels keep off the tee symbol and its dashed stub
+      if (l.ext) { const e2 = along(c, l.u, bl + 4); boxes.push([Math.min(e[0], e2[0]) - 0.6, Math.min(e[1], e2[1]) - 0.6, Math.max(e[0], e2[0]) + 0.6, Math.max(e[1], e2[1]) + 0.6]); out.push(`<line x1="${f(e[0])}" y1="${f(e[1])}" x2="${f(e2[0])}" y2="${f(e2[1])}" stroke="#000" stroke-width="${sw(l.size)}" stroke-dasharray="1.2 0.8"/>`); } }   // continues on another sheet
+    const key = (h === bz ? `${fmtSz(h)}"` : `${fmtSz(h)}"x${fmtSz(bz)}"`) + ' ' + tag; teeCount[key] = (teeCount[key] || 0) + 1;
+    if (!teeSeen.has(key)) { teeSeen.add(key); teeCallouts.push({ c, key }); } }
+
+  // ---- part symbols ----
+  for (const p of m.parts) {
+    if (p.seg) {
+      const sg = seg(m, p.seg); if (!sg) continue;
+      const a = P(node(m, sg.a).p), b = P(node(m, sg.b).p), u = unit2(sub2(b, a)), n = [-u[1], u[0]];
+      let c = P(pointOnSeg(m, sg, p.at));
+      if (p.kind === 'psv' && o.sizeMarks) continue;   // drawn as an angle valve at its corner (below)
+      if (p.type === 'valve') {
+        const t = (k1, k2) => along(along(c, u, k1), n, k2);
+        const tri = (sg2) => [c, t(1.8 * sg2, 1.3), t(1.8 * sg2, -1.3)].map(q => q.map(f).join(',')).join(' ');
+        out.push(`<polygon points="${tri(-1)}" fill="#fff" stroke="#000" stroke-width="0.3"/><polygon points="${tri(1)}" fill="#fff" stroke="#000" stroke-width="0.3"/>`);
+        const st = along(c, sideN(u), 2.2); out.push(`<line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(st[0])}" y2="${f(st[1])}" stroke="#000" stroke-width="0.25"/>`);
+        const w1 = along(st, u, -1), w2 = along(st, u, 1); out.push(`<line x1="${f(w1[0])}" y1="${f(w1[1])}" x2="${f(w2[0])}" y2="${f(w2[1])}" stroke="#000" stroke-width="0.35"/>`);
+        if (o.flanged && o.flanged(p)) for (const sg2 of [-1, 1]) { const q1 = t(2.3 * sg2, 1.7), q2 = t(2.3 * sg2, -1.7); out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.4"/>`); }   // flanged ends
+        boxes.push([c[0] - 2.2, c[1] - 2.2, c[0] + 2.2, c[1] + 2.2]);
+      } else if (p.type === 'flange') {
+        const v = m.parts.find(q => q.type === 'valve' && q.seg === p.seg && Math.abs(q.at - p.at) < SIZES[sg.size].vl);
+        if (v) { const vc = P(pointOnSeg(m, sg, v.at)), d = len2(sub2(c, vc)); if (d < 2.1) c = along(vc, p.at < v.at ? [-u[0], -u[1]] : u, 2.1); }
+        const q1 = along(c, n, 1.5), q2 = along(c, n, -1.5);
+        out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.45"/>`);
+      } else if (p.type === 'support') {
+        out.push(`<polygon points="${f(c[0])},${f(c[1] + 0.7)} ${f(c[0] - 1.3)},${f(c[1] + 2.9)} ${f(c[0] + 1.3)},${f(c[1] + 2.9)}" fill="#000"/>`);
+        boxes.push([c[0] - 1.4, c[1] + 0.6, c[0] + 1.4, c[1] + 3]);
+      }
+    } else if (p.node) {
+      const ss = segsAt(m, p.node); if (!ss.length) continue;
+      const c = P(node(m, p.node).p), o = P(node(m, other(ss[0], p.node)).p), u = unit2(sub2(c, o)), n = [-u[1], u[0]];
+      const ln = (cc, k, w) => { const q1 = along(cc, n, k), q2 = along(cc, n, -k); out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="${w}"/>`); };
+      if (p.type === 'cap') { const cc = along(c, u, 0.3); out.push(`<path d="M ${f(along(cc, n, 1.1)[0])} ${f(along(cc, n, 1.1)[1])} A 1.1 1.1 0 0 1 ${f(along(cc, n, -1.1)[0])} ${f(along(cc, n, -1.1)[1])}" fill="none" stroke="#000" stroke-width="0.4" transform="rotate(0)"/>`); ln(c, 1.1, 0.4); }
+      else if (p.type === 'blind') { ln(c, 1.5, 0.45); ln(along(c, u, 0.8), 1.5, 0.8); }
+    }
+  }
+
+  // ---- dimensions: chains between segment ends, valves and supports ----
+  for (const sg of o.overview ? [] : m.segments) {
+    const L = segLen(m, sg), paper = len2(sub2(P(node(m, sg.b).p), P(node(m, sg.a).p)));
+    // supports always split the dimension chain; valves only on pipes long enough on paper to hold the extra numbers
+    const stops = [0, L, ...m.parts.filter(p => p.seg === sg.id && (p.type === 'support' || (p.type === 'valve' && paper >= 30))).map(p => p.at)]
+      .sort((x, y) => x - y).filter((v, i, a) => i === 0 || v - a[i - 1] > 1);
+    for (let i = 0; i + 1 < stops.length; i++) {
+      const t0 = stops[i], t1 = stops[i + 1], a = P(pointOnSeg(m, sg, t0)), b = P(pointOnSeg(m, sg, t1));
+      const u = unit2(sub2(b, a)), n = sideN(u), plen = len2(sub2(b, a)), txt = fmt(t1 - t0), rot = angleOf(u);
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      if (plen >= 5) {
+        const d = 3.2, a2 = along(a, n, d), b2 = along(b, n, d);
+        out.push(`<g stroke="#000" stroke-width="0.15" fill="none"><line x1="${f(along(a, n, 0.8)[0])}" y1="${f(along(a, n, 0.8)[1])}" x2="${f(along(a, n, d + 0.8)[0])}" y2="${f(along(a, n, d + 0.8)[1])}"/>` +
+          `<line x1="${f(along(b, n, 0.8)[0])}" y1="${f(along(b, n, 0.8)[1])}" x2="${f(along(b, n, d + 0.8)[0])}" y2="${f(along(b, n, d + 0.8)[1])}"/>` +
+          `<line x1="${f(a2[0])}" y1="${f(a2[1])}" x2="${f(b2[0])}" y2="${f(b2[1])}"/>` +
+          [a2, b2].map(q => { const k1 = along(along(q, u, -0.6), n, -0.6), k2 = along(along(q, u, 0.6), n, 0.6); return `<line x1="${f(k1[0])}" y1="${f(k1[1])}" x2="${f(k2[0])}" y2="${f(k2[1])}" stroke-width="0.3"/>`; }).join('') + '</g>');
+        placeText([along(mid, n, d + 1.6), along(mid, n, d + 4), along(mid, n, -2.2)], txt, 2.2, rot);
+      } else if (t1 - t0 >= 30) {   // v7.27: no number for a 10-20 mm piece (valve port offset, nozzle stub): it only cluttered the symbol
+        placeText([along(mid, n, 2), along(mid, n, -2), along(mid, n, 4.5), along(mid, n, -4.5)], txt, 1.9, rot);
+      }
+    }
+  }
+
+  // ---- elevations, branch notes, start coordinates ----
+  // EL at the start, at pipe ends and where the run changes height (not repeated at every tee)
+  const elNodes = new Set([m.nodes[0] && m.nodes[0].id]);
+  for (const sg of m.segments) if (Math.abs(segDir(m, sg)[2]) > 0.01)
+    for (const x of [sg.a, sg.b]) if (segsAt(m, x).length <= 2) elNodes.add(x);
+  for (const n of m.nodes) if (segsAt(m, n.id).length === 1) elNodes.add(n.id);
+  for (const nid of o.overview ? [] : elNodes) {
+    const n = node(m, nid); if (!n) continue;
+    const c = P(n.p), txt = `EL+${fmt(n.p[2])}`;
+    placeText([[c[0] + 9, c[1] + 2.2], [c[0] - 9, c[1] + 2.2], [c[0] + 9, c[1] - 2.2], [c[0] - 9, c[1] - 2.2], [c[0] + 9, c[1] + 5]], txt, 2, 0, 'fill="#333"');
+  }
+  for (const sg of m.segments) if (sg.note) {
+    const ends = [sg.a, sg.b].filter(x => segsAt(m, x).length === 1);
+    const c = P(node(m, ends[0] || sg.b).p);
+    placeText([[c[0], c[1] - 3], [c[0], c[1] - 6.5], [c[0] - 12, c[1] - 3], [c[0] + 12, c[1] - 3], [c[0] - 12, c[1] - 6.5]], sg.note.replace('→', 'TO'), 2.2, 0, 'font-weight="600"');
+  }
+  // v7.11: part tags and connections to other lines (per-line sheets of the AI draft)
+  for (const p of o.overview ? [] : m.parts) if (p.tag && p.seg && seg(m, p.seg) && !(p.kind === "psv" && o.sizeMarks)) { const c = P(pointOnSeg(m, seg(m, p.seg), p.at));
+    placeText([[1, -3.5], [-1, -3.5], [1, 3.5], [-1, 3.5], [0, -6]].map(d => [c[0] + d[0] * (p.tag.length * 0.75 + 5), c[1] + d[1]]), p.tag, 2.2, 0, 'font-weight="600" fill="#0b5cad"'); }
+  // v7.13: every size change is drawn as what makes it - a reducer (trapezoid) or an angle PSV (two triangles at the corner)
+  for (const k of o.sizeMarks || []) { const c = P(k.p);
+    if (k.kind === 'reducer') { const a = P([k.p[0] - k.d[0] * 100, k.p[1] - k.d[1] * 100, k.p[2] - k.d[2] * 100]), b2 = P([k.p[0] + k.d[0] * 100, k.p[1] + k.d[1] * 100, k.p[2] + k.d[2] * 100]), u = unit2(sub2(b2, a)), n = [-u[1], u[0]];
+      const big = k.grow ? 1 : -1, q = [along(along(c, u, -1.8), n, 0.8 + (big < 0 ? 0.8 : 0)), along(along(c, u, 1.8), n, 0.8 + (big > 0 ? 0.8 : 0)), along(along(c, u, 1.8), n, -0.8 - (big > 0 ? 0.8 : 0)), along(along(c, u, -1.8), n, -0.8 - (big < 0 ? 0.8 : 0))];
+      out.push(`<polygon points="${q.map(z => z.map(f).join(',')).join(' ')}" fill="#fff" stroke="#000" stroke-width="0.3"/>`); boxes.push([c[0] - 2.4, c[1] - 2.4, c[0] + 2.4, c[1] + 2.4]); }
+    else if (k.kind === 'psv') { for (const dd of k.legs) { const e = P([k.p[0] + dd[0] * 100, k.p[1] + dd[1] * 100, k.p[2] + dd[2] * 100]), u = unit2(sub2(e, c)), n = [-u[1], u[0]];
+        out.push(`<polygon points="${[c, along(along(c, u, 2.2), n, 1.4), along(along(c, u, 2.2), n, -1.4)].map(z => z.map(f).join(',')).join(' ')}" fill="#fff" stroke="#000" stroke-width="0.3"/>`); }
+      for (const dd of k.legs) { const e = P([k.p[0] + dd[0] * 100, k.p[1] + dd[1] * 100, k.p[2] + dd[2] * 100]), u = unit2(sub2(e, c)), n = [-u[1], u[0]], q1 = along(along(c, u, 2.7), n, 1.8), q2 = along(along(c, u, 2.7), n, -1.8);
+        out.push(`<line x1="${f(q1[0])}" y1="${f(q1[1])}" x2="${f(q2[0])}" y2="${f(q2[1])}" stroke="#000" stroke-width="0.4"/>`); }   // flanged inlet / outlet
+      { const dd = k.legs[0], e = P([k.p[0] - dd[0] * 100, k.p[1] - dd[1] * 100, k.p[2] - dd[2] * 100]), u = unit2(sub2(e, c)), n = [-u[1], u[0]], pts = [c, ...[1, 1.6, 2.2, 2.8, 3.4].map((d, i) => along(along(c, u, d), n, i % 2 ? 0.8 : -0.8)), along(c, u, 4)];
+        out.push(`<polyline points="${pts.map(z => z.map(f).join(',')).join(' ')}" fill="none" stroke="#000" stroke-width="0.25"/>`); }   // spring cap, in line with the inlet (smaller side)
+      boxes.push([c[0] - 4.2, c[1] - 4.2, c[0] + 4.2, c[1] + 4.2]); }
+    else out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="2.2" fill="none" stroke="#c00" stroke-width="0.5"/>`);
+    placeText([[1, -3.5], [-1, -3.5], [1, 3.5], [-1, 3.5], [0, -6.5], [0, 6.5]].map(d => [c[0] + d[0] * (k.text.length * 0.72 + 6), c[1] + d[1]]), k.text, 2.1, 0, k.kind === 'bad' ? 'font-weight="700" fill="#c00"' : 'font-weight="600" fill="#0b5cad"'); }
+  // tee callouts with a wavy leader, as on the issued ISOs; candidates that sit on a pipe go last
+  for (const t of teeCallouts) { const c = t.c, txt = t.key + (teeCount[t.key] > 1 ? ` (TYP.${teeCount[t.key]})` : '');
+    const B = placeText([[-14, -10], [14, -10], [-14, 10], [14, 10], [-20, -15], [20, -15], [0, -14], [0, 14], [-24, -5], [24, -5], [-20, 15], [20, 15], [-28, -20], [28, -20], [28, 20], [-28, 20]].map(d => [c[0] + d[0], c[1] + d[1]]).map(q => [q, onPipe(textBox(...q, txt, 2.2, 0))]).sort((a, b) => a[1] - b[1]).map(z => z[0]), txt, 2.2, 0, 'font-weight="600"');
+    if (!B) continue; const u = unit2(sub2(B, c)), n = [-u[1], u[0]], L = Math.max(2, len2(sub2(B, c)) - 2.6), q = k => along(c, u, L * k);
+    out.push(`<path d="M ${f(c[0])} ${f(c[1])} L ${q(0.3).map(f).join(' ')} Q ${along(q(0.42), n, 1.5).map(f).join(' ')} ${q(0.5).map(f).join(' ')} Q ${along(q(0.58), n, -1.5).map(f).join(' ')} ${q(0.7).map(f).join(' ')} L ${q(1).map(f).join(' ')}" fill="none" stroke="#000" stroke-width="0.18"/>`); }
+  for (const cn of o.conn || []) { const c = P(cn.p); if (!cn.tee && !m.nodes.some(n => n.p === cn.p && valvePort(m, n.id))) out.push(`<circle cx="${f(c[0])}" cy="${f(c[1])}" r="1.2" fill="#fff" stroke="#000" stroke-width="0.35"/>`);
+    placeText([[1, -3], [-1, -3], [1, 3], [-1, 3], [0, -6.5], [0, 6.5]].map(d => [c[0] + d[0] * (cn.text.length * 0.72 + 5), c[1] + d[1]]), cn.text, 2.1, 0, 'font-weight="600" fill="#7a3b00"'); }
+  if (m.nodes.length && !o.overview) {
+    const n0 = m.nodes[0], c = P(n0.p);
+    placeText([[c[0] - 14, c[1] - 3], [c[0] - 14, c[1] + 3], [c[0] + 14, c[1] - 6]], `시작 E${fmt(n0.p[0])} N${fmt(n0.p[1])}`, 2, 0, 'fill="#333"');
+  }
+
+  // ---- north arrow ----
+  {
+    const c = [AREA.x + 14, AREA.y + 16], nU = unit2([-C30, -S30]), eU = unit2([C30, -S30]);
+    const tip = along(c, nU, 10), et = along(c, eU, 7);
+    out.push(`<g stroke="#000" stroke-width="0.35"><line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(tip[0])}" y2="${f(tip[1])}"/><line x1="${f(c[0])}" y1="${f(c[1])}" x2="${f(et[0])}" y2="${f(et[1])}" stroke-dasharray="1 0.8"/></g>`);
+    out.push(`<polygon points="${[tip, along(along(tip, nU, -2.4), [nU[1], -nU[0]], 1), along(along(tip, nU, -2.4), [nU[1], -nU[0]], -1)].map(q => q.map(f).join(',')).join(' ')}" fill="#000"/>`);
+    out.push(`<text x="${f(along(tip, nU, 2.2)[0])}" y="${f(along(tip, nU, 2.2)[1])}" font-size="3" font-weight="700" text-anchor="middle" dominant-baseline="central" ${FONT}>N</text>`);
+    out.push(`<text x="${f(along(et, eU, 2)[0])}" y="${f(along(et, eU, 2)[1])}" font-size="2.4" text-anchor="middle" dominant-baseline="central" ${FONT}>E</text>`);
+  }
+
+  // ---- right column: BOM, symbols, warnings, title block ----
+  let y = 16;
+  const T = (x, yy, txt, size = 2.6, extra = '') => out.push(`<text x="${f(x)}" y="${f(yy)}" font-size="${size}" ${FONT} ${extra}>${esc(txt)}</text>`);
+  T(COLX, y, o.bom5 ? 'BILL OF MATERIAL' : '자재표 (BOM)', 3.4, 'font-weight="700"'); y += 3;
+  const b = bom(m), rows = [];
+  for (const n of m.nodes) if (valvePort(m, n.id) && segsAt(m, n.id).length >= 3) { const z = segsAt(m, n.id).map(s => s.size), k = Object.keys(b.tees).find(k => k.split('×').every(x => z.includes(x))); if (k && --b.tees[k] <= 0) delete b.tees[k]; }
+  for (const k of o.notElbow || []) if (b.elbows[k]) { b.elbows[k]--; if (!b.elbows[k]) delete b.elbows[k]; }   // an angle PSV body is not an elbow
+  const sp = o.spec || (() => undefined);   // v7.12: second line of a BOM row = the piping material specification text
+  for (const [k, v] of Object.entries(b.pipe)) rows.push(['파이프', `${k}"`, `${(v / 1000).toFixed(2)} m`, sp('pipe', k)]);
+  for (const [k, v] of Object.entries(b.elbows)) { const [sz, a] = k.split('|'); rows.push([`엘보 ${a}°${['45', '90'].includes(a) ? ' LR' : ' (비규격)'}`, `${sz}"`, `${v} EA`, sp('fitting', sz)]); }
+  for (const [k, v] of Object.entries(b.tees)) rows.push(o.teeRow ? o.teeRow(k, v) : ['티', `${k}"`, `${v} EA`]);
+  if (o.rows) rows.push(...o.rows); else
+  for (const t of ['valve', 'flange', 'blind', 'cap']) for (const [k, v] of Object.entries(b[t])) rows.push([PART_NAMES[t], `${k}"`, `${v} EA`]);
+  if (b.support) rows.push(['서포트', '-', `${b.support} EA`]);
+  if (o.bom5) { const R5 = o.bom5(b), rh = Math.min(4.2, 165 / (R5.length + 1)), fs = Math.min(1.9, rh * 0.52), cx5 = [COLX - 1, COLX + 7, COLX + 31, COLX + 44, COLX + 53, COLX - 1 + COLW];
+    out.push(`<rect x="${COLX - 1}" y="${y}" width="${COLW}" height="${f(rh * (R5.length + 1))}" fill="none" stroke="#000" stroke-width="0.3"/>`);
+    for (const x of cx5.slice(1, 5)) out.push(`<line x1="${x}" y1="${y}" x2="${x}" y2="${f(y + rh * (R5.length + 1))}" stroke="#000" stroke-width="0.15"/>`);
+    ['SPEC', 'ITEM', 'SIZE', "QT'Y", 'DESCRIPTION'].forEach((h, k) => T(cx5[k] + 0.8, y + rh * 0.7, h, fs, 'font-weight="700"'));
+    R5.forEach((r, i) => { const yy = y + rh * (i + 1); out.push(`<line x1="${COLX - 1}" y1="${f(yy)}" x2="${COLX - 1 + COLW}" y2="${f(yy)}" stroke="#000" stroke-width="${i ? 0.1 : 0.3}"/>`);
+      r.slice(0, 5).forEach((v, k) => { const w = cx5[k + 1] - cx5[k] - 1.2, s = String(v), fz = Math.min(fs, w / (s.length * 0.52)); T(cx5[k] + 0.8, yy + rh * 0.7, s, Math.max(1.05, fz), r[5] ? 'fill="#b00" font-weight="700"' : ''); }); });
+    y += rh * (R5.length + 1) + 3; window.__bom5 = (window.__bom5 || []).concat([R5]); } else {
+  const two = o.spec && 150 / (rows.length + 1) >= 5.6;   // room for the spec line under each item
+  const RH = Math.min(two ? 6.4 : 4.4, 150 / (rows.length + 1)), FS = Math.min(2.4, RH * 0.6), cx = [COLX, COLX + (o.rows ? 60 : 50), COLX + (o.rows ? 80 : 72)];
+  out.push(`<rect x="${COLX - 1}" y="${y}" width="${COLW}" height="${RH * (rows.length + 1)}" fill="none" stroke="#000" stroke-width="0.25"/>`);
+  T(cx[0], y + 3.1, '품목', 2.4, 'font-weight="700"'); T(cx[1], y + 3.1, '규격', 2.4, 'font-weight="700"'); T(cx[2], y + 3.1, '수량', 2.4, 'font-weight="700"');
+  rows.forEach((r, i) => {
+    const yy = y + RH * (i + 1);
+    out.push(`<line x1="${COLX - 1}" y1="${f(yy)}" x2="${COLX - 1 + COLW}" y2="${f(yy)}" stroke="#000" stroke-width="0.15"/>`);
+    const ty = two ? 2.9 : RH * 0.7; T(cx[0], yy + ty, r[0], FS); T(cx[1], yy + ty, r[1], FS); T(cx[2], yy + ty, r[2], FS);
+    if (two && r[3]) T(cx[0], yy + 5.5, r[3], r[3].length > 62 ? 1.45 : 1.7, /사양에 없음/.test(r[3]) ? 'fill="#b00"' : 'fill="#333"');
+  });
+  y += RH * (rows.length + 1) + 3; }
+  if (m.bomPipeM) { T(COLX, y + 2, `참고: 원본 도면 BOM 메인 파이프 ${m.bomPipeM} m`, 2.3, 'fill="#333"'); y += 5; }
+  y += 2;
+  T(COLX, y, '기호', 3, 'font-weight="700"'); y += 5;
+  const sym = (label, svgFrag) => { out.push(`<g transform="translate(${COLX + 3} ${y - 1})">${svgFrag}</g>`); T(COLX + 9, y, label, 2.4); y += 5; };
+  sym('밸브', `<polygon points="0,0 -1.8,1.3 -1.8,-1.3" fill="#fff" stroke="#000" stroke-width="0.3"/><polygon points="0,0 1.8,1.3 1.8,-1.3" fill="#fff" stroke="#000" stroke-width="0.3"/><line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/>`);
+  sym('플랜지', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/>`);
+  sym('블라인드 플랜지 / 캡 (배관 끝)', `<line x1="-3.5" y1="0" x2="0" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="-1.5" x2="0" y2="1.5" stroke="#000" stroke-width="0.45"/><line x1="0.8" y1="-1.5" x2="0.8" y2="1.5" stroke="#000" stroke-width="0.8"/>`);
+  sym('서포트', `<line x1="-3.5" y1="-0.7" x2="3.5" y2="-0.7" stroke="#000" stroke-width="0.4"/><polygon points="0,0 -1.3,2.2 1.3,2.2" fill="#000"/>`);
+  sym('분기 (티)', `<line x1="-3.5" y1="0" x2="3.5" y2="0" stroke="#000" stroke-width="0.4"/><line x1="0" y1="0" x2="0" y2="-2.5" stroke="#000" stroke-width="0.4"/><line x1="-1.6" y1="0" x2="1.6" y2="0" stroke="#000" stroke-width="1"/><line x1="0" y1="0" x2="0" y2="-1.6" stroke="#000" stroke-width="1"/><line x1="-1.6" y1="-1" x2="-1.6" y2="1" stroke="#000" stroke-width="0.3"/><line x1="1.6" y1="-1" x2="1.6" y2="1" stroke="#000" stroke-width="0.3"/><line x1="-1" y1="-1.6" x2="1" y2="-1.6" stroke="#000" stroke-width="0.3"/>`);
+  const warn = warnings(m).filter(w => !(o.sizeMarks && /관경이 다름/.test(w.text)));   // per-line sheets check size changes themselves (sizeMarks)
+  if (warn.length) {
+    y += 1; T(COLX, y, '확인 필요', 3, 'font-weight="700" fill="#b00"'); y += 4.5;
+    for (const w of warn.slice(0, 8)) { T(COLX, y, '⚠ ' + w.text, 2.2, 'fill="#b00"'); y += 3.6; }
+    if (warn.length > 8) { T(COLX, y, `… 외 ${warn.length - 8}건`, 2.2, 'fill="#b00"'); y += 3.6; }
+  }
+  const notes = (m.notes || []).slice(0, 4);
+  if (notes.length) {
+    y += 1; T(COLX, y, '비고', 3, 'font-weight="700"'); y += 4.5;
+    for (const n of notes) for (const line of wrap(n, 44)) { if (y > 236) break; T(COLX, y, line, 2.1, 'fill="#333"'); y += 3.2; }
+  }
+
+  // title block
+  const TB = 240;
+  out.push(`<rect x="${COLX - 1}" y="${TB}" width="${COLW}" height="45" fill="none" stroke="#000" stroke-width="0.35"/>`);
+  for (const yy of [TB + 13, TB + 22, TB + 31]) out.push(`<line x1="${COLX - 1}" y1="${yy}" x2="${COLX - 1 + COLW}" y2="${yy}" stroke="#000" stroke-width="0.2"/>`);
+  T(COLX + 1, TB + 5, '라인', 2.2, 'fill="#555"'); T(COLX + 1, TB + 10.5, m.name, m.name.length > 26 ? 3.2 : 4, 'font-weight="700"');
+  T(COLX + 1, TB + 18.5, `서비스: ${m.service || '-'}`, (m.service || '').length > 48 ? 1.9 : 2.5);
+  const state = m.source === 'pid-ai' ? 'P&ID로 자동 생성한 AI 초안' : m.source === 'local' ? '현장/편집기에서 그린 라인' : edited ? '원본 도면을 수정한 버전' : '원본 도면 판독 모델';
+  T(COLX + 1, TB + 27.5, `상태: ${state}`, 2.5);
+  const today = new Date(), d = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  T(COLX + 1, TB + 36, `작성일 ${d} · 축척 없음 (치수 mm, EL은 배관 중심)${o.sheet ? ' · ' + o.sheet : ''}`, 2.2);
+  T(COLX + 1, TB + 41.5, 'KGI Pipe Simulator 자동 작성 · 현장 확인용 (승인 도면 아님)', 2.1, 'fill="#555"');
+
+  if (!m.segments.length) T(AREA.x + 20, AREA.y + 40, '배관이 없습니다. 편집기에서 배관을 그려 주세요.', 5);
+  svg.innerHTML = out.join('\n');
+}
+
+function wrap(text, n) {
+  const out = []; let cur = '';
+  for (const w of String(text).split(/\s+/)) { if ((cur + ' ' + w).trim().length > n && cur) { out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); }
+  if (cur) out.push(cur); return out;
+}
+
+$('b-svg').onclick = () => {
+  const src = '<?xml version="1.0" encoding="UTF-8"?>\n' + document.querySelector('.sheet').outerHTML.replace('<svg ', '<svg width="420mm" height="297mm" ');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
+  a.download = `${id}${RT ? '-' + RT : ''}-iso.svg`; document.body.appendChild(a); a.click(); a.remove();
+};
+</script>
+</body>
+</html>
+
