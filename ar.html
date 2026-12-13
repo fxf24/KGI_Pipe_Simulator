@@ -90,7 +90,7 @@
 import * as THREE from 'three';
 import { buildScene } from './pipe-geom.js';
 import { refPointsOf, newModel } from './pipe-model.js';
-import { loadLine as loadPipeLine, saveLine } from './pipe-store.js';
+import { loadLine as loadPipeLine, saveLine, DRAFT_ID } from './pipe-store.js';
 import { PipeEditor } from './pipe-editor-ui.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CameraMarkerScanner, MARKER_SIDE_M } from './marker-scan.js';
@@ -105,6 +105,7 @@ const toV = a => new THREE.Vector3(a[0] / 1000, a[2] / 1000, -a[1] / 1000);
 const INDEX = await fetch('models/index.json').then(r => r.json());
 const markerLine = new Map();   // printed marker id -> line id
 for (const l of INDEX) for (const id of l.markerIds || []) markerLine.set(id, l.id);
+for (const k of (await fetch('models/' + DRAFT_ID + '.json').then(r => r.json()).catch(() => ({}))).markers || []) markerLine.set(k.id, DRAFT_ID);
 const knownMarkerIds = new Set(markerLine.keys());
 
 const pivot = new THREE.Group(); pivot.visible = false;
@@ -154,7 +155,16 @@ function finishMeasure(ok = true) {
 async function loadLine(id) {
   const { model: pm, edited } = await loadPipeLine(id);
   if (model) pivot.remove(model);
-  lineId = id; line = pm; line.edited = edited; model = buildScene(pm);
+  // The AI draft of the skid comes with its valves in their real part shapes and with the equipment and frame (x8601a-3d/draft-shapes.js).
+  let next;
+  if (pm.readOnly && id === DRAFT_ID) {
+    const say = t => { $('line-name').textContent = t; status(t); };
+    say(pm.name + ' 불러오는 중… (기기·프레임 형상 24 MB)');
+    const { loadDraftAssembly } = await import('./x8601a-3d/draft-shapes.js');
+    next = (await loadDraftAssembly(p => say(`${pm.name} 불러오는 중… ${Math.round(p * 100)}%`))).group; status('');
+  } else next = buildScene(pm);
+  if (model) pivot.remove(model);
+  lineId = id; line = pm; line.edited = edited; model = next;
   refs = refPointsOf(pm).map(p => ({ label: p.label, v: toV(p.at) }));
   box = modelBox(model); fitBox = box.clone();
   ed.setModel(pm);
@@ -248,7 +258,7 @@ function computePlacement() {
     pivot.scale.setScalar(1);
     pivot.rotation.set(0, theta, 0);
     pivot.position.copy(midR).sub(midM.clone().applyAxisAngle(UP, theta));
-    pivot.position.y = (A.y + B.y) / 2 + (lowered ? -fitBox.min.y : 0);
+    pivot.position.y = (A.y + B.y) / 2 - (lowered ? fitBox.min.y : (mA.y + mB.y) / 2);   // reference points sit on the floor (EL 0 for the drawing lines)
     return { realDist, modelDist: md.length() };
   }
   const sizeX = fitBox.max.x - fitBox.min.x, sizeZ = fitBox.max.z - fitBox.min.z;
@@ -284,7 +294,7 @@ function place() {
   }
   refMarks.visible = mode === 'site' && !lowered;
   pivot.visible = true; reticle.visible = false;
-  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
+  $('btn-mark').hidden = true; $('btn-edit').hidden = !!line.readOnly;
 }
 
 // New line drawn on site: tap 1 is the model origin (E 0, N 0, floor), tap 2 sets the +E direction.
@@ -300,7 +310,7 @@ function placeNew(realDist) {
   $('title').textContent = pm.name;
   msg(`기준 잡힘 (두 점 거리 ${d} mm). 아래에서 <b>시작점 높이(EL, 바닥에서 배관 중심까지 mm)</b>를 정하고 시작점을 만든 뒤, 잇기로 배관을 이어 가세요.`);
   refMarks.visible = false; pivot.visible = true; reticle.visible = false;
-  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
+  $('btn-mark').hidden = true; $('btn-edit').hidden = !!line.readOnly;
   ed.setModel(pm); setEditing(true);
 }
 
@@ -382,13 +392,13 @@ function placeFromMarkers(announce) {
     pivot.scale.setScalar(1);
     pivot.rotation.set(0, theta, 0);
     pivot.position.copy(m.center).sub(M.clone().applyAxisAngle(UP, theta));
-    pivot.position.y = m.center.y - M.y + (lowered ? -fitBox.min.y : 0);
+    pivot.position.y = m.center.y - (lowered ? fitBox.min.y : M.y);
     if (announce) msg(`마커 ${i + 1} 기준으로 배치 완료.` +
       (line.markers.length > 1 ? ` 긴 라인은 반대쪽 끝의 <b>마커 ${2 - i}</b>도 비추면 방향이 더 정확해집니다.` : ''));
   }
   refMarks.visible = !lowered;
   pivot.visible = true;
-  $('btn-height').hidden = false; $('btn-edit').hidden = false;
+  $('btn-height').hidden = false; $('btn-edit').hidden = !!line.readOnly;
 }
 
 $('btn-mark').addEventListener('click', mark);

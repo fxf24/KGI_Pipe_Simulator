@@ -4,7 +4,15 @@ import { fromHeader, simplify, snapModel } from './pipe-model.js';
 const KEY = 'kgi-line:';
 const safe = f => { try { return f(); } catch { return null; } };
 
+// The AI piping draft of skid X-8601A (x8601a-3d/): a ready pipe model plus its AR reference points and markers. Never an edited copy.
+export const DRAFT_ID = 'pid-ai-draft';
+async function loadDraft() {
+  const [m, meta] = await Promise.all(['x8601a-3d/out/draft-model.json', 'models/pid-ai-draft.json'].map(u => fetch(new URL(u, import.meta.url)).then(r => { if (!r.ok) throw new Error('AI 초안을 불러오지 못했습니다'); return r.json(); })));
+  return { ...m, name: meta.name, service: meta.service, refPoints: meta.refPoints, markers: meta.markers, notes: meta.notes, readOnly: true };
+}
+
 export async function loadOriginal(id) {
+  if (id === DRAFT_ID) return loadDraft();
   const [line, meta] = await Promise.all([
     fetch(`lines/${encodeURIComponent(id)}.json`).then(r => { if (!r.ok) throw new Error(`라인 ${id} 없음`); return r.json(); }),
     fetch(`models/${encodeURIComponent(id)}.json`).then(r => r.json()),
@@ -17,7 +25,7 @@ export const isEdited = id => !!safe(() => localStorage.getItem(KEY + id));
 
 // { model, edited }
 export async function loadLine(id) {
-  const saved = loadSaved(id);
+  const saved = id === DRAFT_ID ? null : loadSaved(id);
   if (saved && saved.format === 1) return { model: snapModel(saved), edited: true };   // older saves: onto the 10 mm grid
   return { model: await loadOriginal(id), edited: false };
 }
