@@ -35,6 +35,8 @@
   .bar { position: relative; z-index: 1; }
   #edit-bar { max-height: 46vh; overflow-y: auto; }
   #tapcatch { position: absolute; inset: 0; pointer-events: auto; }
+  #dims { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .dim { position: absolute; left: 0; top: 0; font: 600 13px/18px system-ui, sans-serif; background: rgba(255, 255, 255, 0.93); color: #10151b; border: 1px solid #56606c; border-radius: 4px; padding: 0 5px; white-space: nowrap; }
   [hidden] { display: none !important; }
 </style>
 <script type="importmap">
@@ -71,6 +73,7 @@
 </div>
 
 <div id="overlay">
+  <div id="dims"></div>
   <div id="tapcatch" hidden></div>
   <div class="bar"><div id="title"></div><div id="msg"></div><div id="status"></div><div id="err"></div></div>
   <div class="bottom">
@@ -80,6 +83,7 @@
     <button class="primary" id="btn-mark">점 찍기</button>
     <button id="btn-edit" hidden>✏️ 편집</button>
     <button id="btn-height" hidden>바닥으로 내리기</button>
+    <button id="btn-dim">📏 치수</button>
     <button id="btn-reset">다시 지정</button>
     <button id="btn-exit">종료</button>
   </div>
@@ -109,7 +113,7 @@ for (const k of (await fetch('models/' + DRAFT_ID + '.json').then(r => r.json())
 const knownMarkerIds = new Set(markerLine.keys());
 
 const pivot = new THREE.Group(); pivot.visible = false;
-let line, refs, model, box, refMarks;
+let line, refs, model, box, refMarks, draftAsm = null;
 // box: the pipe only (never the floor reference spheres). fitBox: the box the placement uses; it is taken when
 // the model is placed or the height button is pressed and kept through edits, so editing never moves the model.
 let fitBox;
@@ -121,19 +125,24 @@ const ed = new PipeEditor({ panel: $('edit-panel'), root: pivot, onChange: onEdi
 ed.overlay.visible = false;
 function onEdited(pm) {
   line = pm;
-  const next = buildScene(pm), nb = modelBox(next);
+  // the AI draft is redrawn with its real valve shapes; the equipment and frame stay
+  const isDraft = lineId === DRAFT_ID && draftAsm && model === draftAsm.group;
+  if (isDraft) { pivot.remove(model); model.remove(refMarks); draftAsm.rebuild(pm); }
+  const next = isDraft ? draftAsm.group : buildScene(pm), nb = modelBox(next);
   if (![nb.min.x, nb.min.y, nb.min.z, nb.max.x, nb.max.y, nb.max.z].every(Number.isFinite)) {
+    if (isDraft) { model.add(refMarks); pivot.add(model); }
     showError(new Error('편집 결과 좌표가 올바르지 않아 화면에 반영하지 않았습니다. 실행 취소해 주세요.')); return;
   }
   if (model) pivot.remove(model);
   model = next; box = nb; model.add(refMarks); pivot.add(model);
   if (!pm.refPoints || pm.refPoints.length < 2)   // keep the alignment points this session used
     pm.refPoints = refs.map(r => ({ label: r.label, at: [Math.round(r.v.x * 1000), Math.round(-r.v.z * 1000), Math.round(r.v.y * 1000)] }));
+  setDims(pm);
   try { saveLine(pm); line.edited = true; $('title').textContent = pm.name + (pm.source === 'local' ? '' : ' (수정본)'); } catch (e) { showError(e); }
 }
 function setEditing(on) {
   editing = on;
-  $('edit-bar').hidden = !on; $('tapcatch').hidden = !on || !xrActive;
+  $('edit-bar').hidden = !on; syncTap();
   $('btn-edit').textContent = on ? '✏️ 편집 끝' : '✏️ 편집';
   ed.overlay.visible = on; if (on) ed.refresh();
 }
@@ -150,6 +159,78 @@ function finishMeasure(ok = true) {
   const p = pivot.worldToLocal(hit.clone());
   m.res([p.x * 1000, -p.z * 1000]);
 }
+// ---------- dimensions: centre-line length (mm) of each straight piece, as labels over the view ----------
+// 📏 button: off -> every piece (nearest first, no overlaps; walk closer to see more) -> only the pipe that was tapped.
+let dimMode = 0, dimSel = null, dimList = [], dimTick = 0;
+const selLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff3355, depthTest: false }));
+selLine.renderOrder = 20; selLine.visible = false; pivot.add(selLine);
+function setDimSel(k) {
+  dimSel = k; const pts = [];
+  if (k !== null) for (const d of dimList) if (d.key === k) pts.push(d.A, d.B);
+  selLine.geometry.dispose(); selLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+}
+function setDims(pm) {
+  const box = $('dims'), keep = dimSel; box.replaceChildren(); dimList = [];
+  const nd = new Map(pm.nodes.map(n => [n.id, n]));
+  for (const s of pm.segments) {
+    const a = nd.get(s.a), b = nd.get(s.b); if (!a || !b) continue;
+    const L = Math.round(Math.hypot(...a.p.map((v, i) => v - b.p[i]))); if (L < 50) continue;
+    const el = document.createElement('span'); el.className = 'dim'; el.textContent = L; el.hidden = true; box.appendChild(el);
+    const A = toV(a.p), B = toV(b.p);
+    dimList.push({ el, A, B, M: A.clone().add(B).multiplyScalar(0.5), key: s.note || '', w: String(L).length * 7.4 + 12, shown: false });
+  }
+  setDimSel(keep !== null && dimList.some(d => d.key === keep) ? keep : null);
+}
+// screen position of a model point: [x, y, depth], depth outside -1..1 = not in front of the camera
+const _dq = new THREE.Vector3(), _dm = new THREE.Matrix4(), _dc = new THREE.Vector3();
+function dimProjector() {
+  const xc = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, cam = xc.cameras && xc.cameras.length ? xc.cameras[0] : xc;
+  pivot.updateMatrixWorld();
+  _dm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(pivot.matrixWorld);
+  _dc.setFromMatrixPosition(cam.matrixWorld); pivot.worldToLocal(_dc);
+  const W = innerWidth, H = innerHeight;
+  return v => { _dq.copy(v).applyMatrix4(_dm); return [(_dq.x + 1) / 2 * W, (1 - _dq.y) / 2 * H, _dq.z]; };
+}
+function updateDims() {
+  if (++dimTick % 2) return;
+  if (xrActive) syncTap();   // the tap layer follows placement and the 📏 mode
+  const show = dimMode > 0 && pivot.visible, kept = [];
+  selLine.visible = show && dimMode === 2 && dimSel !== null;
+  if (show) {
+    const px = dimProjector(), W = innerWidth, H = innerHeight, list = [];
+    for (const d of dimList) {
+      if (dimMode === 2 && d.key !== dimSel) continue;
+      const c = px(d.M); if (c[2] < -1 || c[2] > 1 || c[0] < 0 || c[0] > W || c[1] < 0 || c[1] > H) continue;
+      const a = px(d.A), b = px(d.B); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 26) continue;
+      list.push({ d, x: c[0], y: c[1], dist: d.M.distanceToSquared(_dc) });
+    }
+    list.sort((u, v) => u.dist - v.dist);
+    for (const it of list) {
+      if (kept.some(k => Math.abs(k.x - it.x) < (k.d.w + it.d.w) / 2 + 2 && Math.abs(k.y - it.y) < 20)) continue;
+      kept.push(it); it.d.keep = true; it.d.el.style.transform = `translate(${Math.round(it.x - it.d.w / 2)}px,${Math.round(it.y - 10)}px)`;
+    }
+  }
+  for (const d of dimList) { const k = !!d.keep; d.keep = false; if (k !== d.shown) { d.shown = k; d.el.hidden = !k; } }
+}
+// tap in "선택" mode: the pipe whose centre line passes nearest to the finger
+function dimPick(x, y) {
+  const px = dimProjector(); let best = null;
+  for (const d of dimList) {
+    const a = px(d.A), b = px(d.B); if (a[2] > 1 || b[2] > 1 || a[2] < -1 || b[2] < -1) continue;
+    const ux = b[0] - a[0], uy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / (ux * ux + uy * uy || 1)));
+    const dist = Math.hypot(x - a[0] - ux * t, y - a[1] - uy * t), z = a[2] + (b[2] - a[2]) * t;
+    if (dist < 24 && (!best || dist < best.dist - 6 || (dist < best.dist + 6 && z < best.z))) best = { dist, z, d };
+  }
+  setDimSel(best ? best.d.key : null);
+}
+function syncTap() { $('tapcatch').hidden = !xrActive || !(editing || (dimMode === 2 && pivot.visible)); }
+function cycleDims() {
+  dimMode = (dimMode + 1) % 3; if (dimMode !== 2) setDimSel(null);
+  $('btn-dim').textContent = ['📏 치수', '📏 치수: 전체', '📏 치수: 선택'][dimMode];
+  if (dimMode === 2) status('치수를 볼 배관을 화면에서 누르세요. 빈 곳을 누르면 해제됩니다.'); else status('');
+  syncTap();
+}
+
 // Loads a line's metadata and real-coordinate model into the pivot (also used when a marker of another line is scanned).
 // The model is built from the line graph (pipe-model.js), so edits saved on this device show up here.
 async function loadLine(id) {
@@ -157,17 +238,21 @@ async function loadLine(id) {
   if (model) pivot.remove(model);
   // The AI draft of the skid comes with its valves in their real part shapes and with the equipment and frame (x8601a-3d/draft-shapes.js).
   let next;
-  if (pm.readOnly && id === DRAFT_ID) {
+  if (id === DRAFT_ID) {
     const say = t => { $('line-name').textContent = t; status(t); };
     say(pm.name + ' 불러오는 중… (기기·프레임 형상 24 MB)');
     const { loadDraftAssembly } = await import('./x8601a-3d/draft-shapes.js');
-    next = (await loadDraftAssembly(p => say(`${pm.name} 불러오는 중… ${Math.round(p * 100)}%`))).group; status('');
+    const fresh = !draftAsm;
+    if (fresh) draftAsm = await loadDraftAssembly(p => say(`${pm.name} 불러오는 중… ${Math.round(p * 100)}%`));
+    if (!fresh || edited) draftAsm.rebuild(pm);   // an edited copy saved on this device
+    next = draftAsm.group; status('');
   } else next = buildScene(pm);
   if (model) pivot.remove(model);
   lineId = id; line = pm; line.edited = edited; model = next;
   refs = refPointsOf(pm).map(p => ({ label: p.label, v: toV(p.at) }));
   box = modelBox(model); fitBox = box.clone();
-  ed.setModel(pm);
+  ed.setModel(pm); setDims(pm);
+  if (refMarks && refMarks.parent) refMarks.parent.remove(refMarks);   // the draft keeps one model group across loads
   refMarks = new THREE.Group(); // model reference points, compared against the taps in site mode
   for (const r of refs) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), new THREE.MeshBasicMaterial({ color: 0x3fbf6f }));
@@ -294,7 +379,7 @@ function place() {
   }
   refMarks.visible = mode === 'site' && !lowered;
   pivot.visible = true; reticle.visible = false;
-  $('btn-mark').hidden = true; $('btn-edit').hidden = !!line.readOnly;
+  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
 }
 
 // New line drawn on site: tap 1 is the model origin (E 0, N 0, floor), tap 2 sets the +E direction.
@@ -310,8 +395,8 @@ function placeNew(realDist) {
   $('title').textContent = pm.name;
   msg(`기준 잡힘 (두 점 거리 ${d} mm). 아래에서 <b>시작점 높이(EL, 바닥에서 배관 중심까지 mm)</b>를 정하고 시작점을 만든 뒤, 잇기로 배관을 이어 가세요.`);
   refMarks.visible = false; pivot.visible = true; reticle.visible = false;
-  $('btn-mark').hidden = true; $('btn-edit').hidden = !!line.readOnly;
-  ed.setModel(pm); setEditing(true);
+  $('btn-mark').hidden = true; $('btn-edit').hidden = false;
+  ed.setModel(pm); setDims(pm); setEditing(true);
 }
 
 function reset() {
@@ -319,7 +404,7 @@ function reset() {
   for (const a of tapAnchors) a && a.delete && a.delete();
   for (const m of mk) m && m.anchor && m.anchor.delete && m.anchor.delete();
   tapAnchors = []; mk = []; mkSamples.clear();
-  taps = []; markers.clear(); pivot.visible = false;
+  taps = []; markers.clear(); pivot.visible = false; syncTap();
   if (measuring) finishMeasure(false);
   setEditing(false);
   $('btn-mark').hidden = mode === 'marker'; $('btn-height').hidden = true; $('btn-edit').hidden = true;
@@ -398,7 +483,7 @@ function placeFromMarkers(announce) {
   }
   refMarks.visible = !lowered;
   pivot.visible = true;
-  $('btn-height').hidden = false; $('btn-edit').hidden = !!line.readOnly;
+  $('btn-height').hidden = false; $('btn-edit').hidden = false;
 }
 
 $('btn-mark').addEventListener('click', mark);
@@ -415,12 +500,14 @@ $('btn-height').addEventListener('click', () => {
   else if (taps.length === 2) { if (mode === 'new') relayout(); else place(); }
 });
 $('btn-edit').addEventListener('click', () => setEditing(!editing));
+$('btn-dim').addEventListener('click', cycleDims);
 $('btn-here').addEventListener('click', () => finishMeasure(true));
 $('btn-mcancel').addEventListener('click', () => finishMeasure(false));
 // In edit mode a screen tap selects the point / pipe / part under the finger (or confirms a floor measurement).
 $('tapcatch').addEventListener('pointerup', e => {
   try {
     if (measuring) return finishMeasure(true);
+    if (!editing) return dimPick(e.clientX, e.clientY);
     ed.pick(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, e.clientX, e.clientY, innerWidth, innerHeight);
   } catch (err) { showError(err); }
 });
@@ -539,6 +626,7 @@ async function startAR() {
       }
     } catch (e) { showError(e); }
     renderer.render(scene, camera);
+    try { updateDims(); } catch (e) { showError(e); }
   });
 }
 $('btn-exit').addEventListener('click', () => renderer.xr.getSession() ? renderer.xr.getSession().end() : location.reload());
@@ -567,20 +655,21 @@ function startSim() {
     hit = toHit(e);
     if (measuring) finishMeasure(true);
     else if (editing) ed.pick(camera, e.clientX, e.clientY, innerWidth, innerHeight);
+    else if (dimMode === 2 && pivot.visible) dimPick(e.clientX, e.clientY);
     else mark();
   });
   begin();
   msg($('msg').innerHTML + (mode === 'marker'
     ? '<br><small>PC에는 AR 카메라가 없어 마커 스캔은 휴대폰에서만 됩니다. PC에서는 다른 모드로 시험하세요.</small>'
     : '<br><small>PC 시뮬레이션: 바닥 격자를 클릭하면 점이 찍힙니다. 드래그로 시점 회전.</small>'));
-  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+  renderer.setAnimationLoop(() => { renderer.render(scene, camera); updateDims(); });
 }
 $('btn-sim').addEventListener('click', startSim);
 // debug hooks for automated checks
 window.__ar = {
   ed, get editing() { return editing; }, finishMeasure, camera, get hit() { return hit; },
   get taps() { return taps; }, get refs() { return refs; }, get box() { return box; }, get line() { return line; }, get mk() { return mk; },
-  pivot, place, THREE, setTaps: (a, b) => { taps = [a, b]; place(); },
+  pivot, place, THREE, cycleDims, dimPick, get dimList() { return dimList; }, get dimSel() { return dimSel; }, get draftAsm() { return draftAsm; }, setTaps: (a, b) => { taps = [a, b]; place(); },
   // feeds a marker detection (floor position x/z in meters, arrow angle in degrees) as if the camera saw it
   simMarker: async (id, x, z, deg) => {
     const r = deg * Math.PI / 180;

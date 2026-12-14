@@ -12,7 +12,8 @@ const segDirAt = (poly, s) => { let acc = 0; for (let i = 0; i + 1 < poly.length
 
 // m = draft model (pipe-model format 1), routes = draft routes, tree = part list of the as-built STEP model.
 // Returns the pipe groups (three frame, metres) and the functions that add valves and reducers once the shape file is loaded.
-export function createDraft({ m, routes, tree }) {
+// shared = { templates, redT } of an earlier call: the part templates are cut out of the shape file once and reused when the model is edited.
+export function createDraft({ m, routes, tree, shared }) {
 const TKIND = [['psv', /PSV/], ['prv', /PRV/], ['fcv', /FCV/], ['tcv3way', /TCV/], ['strainer', /STRAINER/i], ['sightglass', /S\.?G.?VALVE/], ['orifice', /FE.?VALVE/],
   ['check', /check/i], ['globe', /globe/i], ['gate', /GATE/]];
 const ALIAS = { pcv: 'prv' };                                                    // no PCV in the real model: PRV look-alike
@@ -41,7 +42,7 @@ const cones = [];
   const nd = id => md.nodes.find(n => n.id === id), v3 = (a, b) => a.map((x, i) => x - b[i]), ln = a => Math.hypot(...a);
   const sizeAtPoint = (rid, q) => { const s = md.segments.find(s => s.note === rid && (() => { const a = nd(s.a).p, b = nd(s.b).p; return Math.abs(ln(v3(q, a)) + ln(v3(b, q)) - ln(v3(b, a))) < 1.5; })()); return s ? s.size : null; };
   for (const r of routes) { const total = r.poly.reduce((a, p, i) => (i ? a + ln(v3(p, r.poly[i - 1])) : 0), 0);
-    for (const x of r.placed) { if (x.type !== 'reducer') continue;
+    for (const x of r.placed) { if (x.type !== 'reducer') continue; try {
       const h = x.len / 2, c = pointAt(r.poly, x.s), u = segDirAt(r.poly, x.s), pa = c.map((v, i) => v - u[i] * h), pb = c.map((v, i) => v + u[i] * h);
       const [s1, s2] = x.size.split('x'), sa0 = sizeAtPoint(r.id, c.map((v, i) => v - u[i] * (h + 5))), sb0 = sizeAtPoint(r.id, c.map((v, i) => v + u[i] * (h + 5)));
       let sa = sa0, sb = sb0;
@@ -70,7 +71,7 @@ const cones = [];
         if (atStart) sa = other; else sb = other; if (!sa) sa = sb0; if (!sb) sb = sa0;
       }
       cones.push({ pa, pb, sa, sb, ra: SIZES[sa].od / 2, rb: SIZES[sb].od / 2, main: MAIN.includes(sa) || MAIN.includes(sb), tag: `${r.id} ${x.size}` });
-    } }
+    } catch (e) { /* edited model: the pipe is no longer where the route put this reducer, so it is drawn as a plain step */ } } }
 }
 const subModel = keep => { const segs = md.segments.filter(keep), ids = new Set(segs.map(s => s.id)); return { ...md, segments: segs, parts: md.parts.filter(p => (!p.seg || ids.has(p.seg)) && !KIND_DRAWN.has(p.kind || '')) }; };
 const paint = (g, color) => { const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.5 }); g.traverse(o => { if (o.isMesh) o.material = mat; }); return g; };
@@ -85,7 +86,7 @@ const V3 = a => P(a), mm = v => v / 1000;
 const sizeOf = name => { if (/0[._]75/.test(name)) return '3/4'; const r = name.match(/(?:^|[\s_])(\d(?:[- ]1_2)?|[13]_[24])(?=\s*in|\(|\s*x|\s*\d{6,}|$)/); return r ? r[1].replace(/[- ]1_2/, '-1/2').replace('_', '/') : null; };
 const valveMat = new THREE.MeshStandardMaterial({ color: 0x3d4652, metalness: 0.4, roughness: 0.45 });
 const gValves = new THREE.Group();   // added to the skid group (STEP frame) once the templates exist
-const templates = [];
+const templates = shared ? shared.templates : [];
 function buildTemplates(root, U) {   // root = glb scene in STEP frame, U = glb units per mm
   root.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const all = []; root.traverse(o => { if (!o.isMesh) return; let chain = ''; for (let p = o; p && p !== root; p = p.parent) chain += '/' + p.name;
@@ -116,7 +117,7 @@ function buildTemplates(root, U) {   // root = glb scene in STEP frame, U = glb 
 // v7.19: reducers with the REAL reducer shapes from the STEP model (one template per size pair), instead of plain cones.
 // Template frame: X = axis from the large end to the small end, origin in the middle. The axis is found from the vertices:
 // the one whose two end rings have the radii of the two pipe sizes (the bounding box of a 3" x 2-1/2" reducer is a cube).
-const redT = {}, redNote = { real: 0, cone: [] };
+const redT = shared ? shared.redT : {}, redNote = { real: 0, cone: [] };
 function buildReducers(root, U) {
   root.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), all = [];
   root.traverse(o => { if (!o.isMesh) return; const M = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld), box = new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position).applyMatrix4(M); all.push({ o, M, c: box.getCenter(new THREE.Vector3()).divideScalar(U).toArray(), s: box.getSize(new THREE.Vector3()).divideScalar(U).toArray() }); });
@@ -183,19 +184,28 @@ function placeValves() {
 
 // The whole draft as one group in the three frame (x = E, y = EL, z = -N, metres), for the AR page:
 // draft pipes, valves and reducers in their real part shapes, plus the equipment and frame. The as-built piping is left out.
+// rebuild(model) draws an edited model again with the same part templates (the equipment and frame stay).
 export async function loadDraftAssembly(onProgress = () => {}) {
   const base = new URL('./out/', import.meta.url);
   const [tree, m, routes] = await Promise.all(['step-tree.json', 'draft-model.json', 'draft-routes.json'].map(u => fetch(new URL(u, base)).then(r => r.json())));
-  const D = createDraft({ m, routes, tree }), group = new THREE.Group();
-  group.add(D.gMain, D.gSb);
+  const group = new THREE.Group();
   const g = await new Promise((res, rej) => new GLTFLoader().load(new URL('skid-lite.glb', base).href, res, e => { if (e.total) onProgress(e.loaded / e.total); }, rej));
   const eqMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, transparent: true, opacity: 0.45, depthWrite: false });
   const drop = [];
   g.scene.traverse(o => { if (!o.isMesh) return; if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals(); let chain = ''; for (let p = o; p; p = p.parent) chain += '/' + p.name;
     if (/SPOOL.?ASSY|GASKET/i.test(chain) && !/^KS/.test(o.name)) drop.push(o); else o.material = eqMat; });
   const sz = new THREE.Box3().setFromObject(g.scene).getSize(new THREE.Vector3()), U = Math.max(sz.x, sz.y, sz.z) > 100 ? 1 : 0.001;   // glb units per mm
-  D.buildTemplates(g.scene, U); const placed = D.placeValves(); g.scene.add(D.gValves); D.buildReducers(g.scene, U); D.placeReducers(g.scene);
+  let D = createDraft({ m, routes, tree });
+  D.buildTemplates(g.scene, U); D.buildReducers(g.scene, U);
   for (const o of drop) { o.parent.remove(o); o.geometry.dispose(); }   // as-built piping: used for the part templates only
   const skid = new THREE.Group(); skid.rotation.x = -Math.PI / 2; skid.add(g.scene); group.add(skid);   // STEP Z-up -> three Y-up
-  return { group, model: m, placed: placed.n };
+  const shared = { templates: D.templates, redT: D.redT };
+  let parts = [], placed = 0;
+  const draw = d => {
+    for (const o of parts) { o.parent && o.parent.remove(o); o.traverse(x => { if (x.isMesh && !shared.templates.some(t => t.geo === x.geometry) && !Object.values(shared.redT).some(t => t.geo === x.geometry)) x.geometry.dispose(); }); }
+    D = d; group.add(D.gMain, D.gSb); placed = D.placeValves().n; g.scene.add(D.gValves); D.placeReducers(g.scene);
+    parts = [D.gMain, D.gSb, D.gValves, ...D.draftMain.slice(1), ...D.draftSb.slice(1)];
+  };
+  draw(D);
+  return { group, model: m, get placed() { return placed; }, rebuild: model => draw(createDraft({ m: model, routes, tree, shared })) };
 }

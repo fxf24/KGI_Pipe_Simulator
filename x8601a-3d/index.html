@@ -162,7 +162,6 @@ html += `<p style="color:#555">짝 ${match.length}개 중 0.5 m 이내 ${within(
 document.getElementById('tables').innerHTML = html;
 const result = { truth: T, v3: A, v2: V2 };
 // (hosted copy: results are not saved)
-if (!DQ) try { localStorage.setItem('kgi-line:pid-ai-draft', JSON.stringify(m)); } catch {}
 
 // ---------- 3D overlay ----------
 const view = document.getElementById('view');
