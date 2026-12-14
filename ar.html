@@ -34,7 +34,7 @@
   a { color: var(--accent); }
   .bar { position: relative; z-index: 1; }
   #edit-bar { max-height: 46vh; overflow-y: auto; }
-  #tapcatch { position: absolute; inset: 0; pointer-events: auto; }
+  #tapcatch { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
   #dims { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
   [hidden] { display: none !important; }
 </style>
@@ -215,7 +215,7 @@ function dimPick(x, y) {
   }
   setDimSel(best ? best.d : null);
 }
-function syncTap() { $('tapcatch').hidden = !xrActive || !(editing || (dimOn && pivot.visible)); }
+function syncTap() { $('tapcatch').hidden = !xrActive || !(editing || (pivot.visible && (dimOn || mode === 'mini'))); }   // also on for the pinch of the scale model
 function toggleDims() {
   dimOn = !dimOn; if (!dimOn) setDimSel(null);
   $('btn-dim').textContent = dimOn ? '📏 치수 끄기' : '📏 치수';
@@ -278,7 +278,7 @@ reticle.visible = false; scene.add(reticle);
 const markers = new THREE.Group(); scene.add(markers);
 
 // ---------- placement logic ----------
-let mode = 'site', taps = [], lowered = false, hit = null;
+let mode = 'site', taps = [], lowered = false, hit = null, miniZoom = 1;   // miniZoom: pinch factor of the scale model
 // ARCore anchors keep the taps glued to the real floor while ARCore corrects its map.
 let xrActive = false, anchorQueue = [], tapAnchors = [], anchorGen = 0;
 const angleXZ = v => Math.atan2(-v.z, v.x);   // rotation about +Y moves this angle by +theta
@@ -310,13 +310,13 @@ function mark() {
   if (taps.length === 2) place(); else prompt();
 }
 
-// Red/blue pin standing on a tapped point or a scanned marker.
+// Red/blue pin standing on a tapped point or a scanned marker (15 cm tall: small enough not to hide a table-top scale model).
 function makePin(color) {
   const mat = new THREE.MeshBasicMaterial({ color });
   const m = new THREE.Group();
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.5, 12), mat); pole.position.y = 0.25;
-  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), mat); knob.position.y = 0.5;
-  const foot = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.07, 32).rotateX(-Math.PI / 2), mat); foot.position.y = 0.002;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.15, 12), mat); pole.position.y = 0.075;
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 12), mat); knob.position.y = 0.15;
+  const foot = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.03, 32).rotateX(-Math.PI / 2), mat); foot.position.y = 0.002;
   m.add(pole, knob, foot);
   return m;
 }
@@ -340,7 +340,7 @@ function computePlacement() {
   }
   const sizeX = fitBox.max.x - fitBox.min.x, sizeZ = fitBox.max.z - fitBox.min.z;
   const longAxis = sizeX >= sizeZ ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, -1);
-  const s = realDist / Math.max(sizeX, sizeZ);
+  const s = realDist / Math.max(sizeX, sizeZ) * miniZoom;
   const theta = angleXZ(d) - angleXZ(longAxis);
   const c = fitBox.getCenter(new THREE.Vector3()); c.y = 0;
   const midR = A.clone().add(B).multiplyScalar(0.5);
@@ -367,7 +367,7 @@ function place() {
         (ok ? '' : '<br>오차가 큽니다. 기준점을 정확히 찍었는지 확인하고 <b>다시 지정</b>하세요.'));
     $('btn-height').hidden = false;
   } else {
-    msg(`축소 모형 배치 완료 (축척 약 <b>1:${Math.round(1 / r.scale)}</b>).`);
+    miniMsg(r.scale);
   }
   refMarks.visible = mode === 'site' && !lowered;
   pivot.visible = true; reticle.visible = false;
@@ -396,7 +396,7 @@ function reset() {
   for (const a of tapAnchors) a && a.delete && a.delete();
   for (const m of mk) m && m.anchor && m.anchor.delete && m.anchor.delete();
   tapAnchors = []; mk = []; mkSamples.clear();
-  taps = []; markers.clear(); pivot.visible = false; syncTap();
+  taps = []; markers.clear(); pivot.visible = false; miniZoom = 1; syncTap();
   if (measuring) finishMeasure(false);
   setEditing(false);
   $('btn-mark').hidden = mode === 'marker'; $('btn-height').hidden = true; $('btn-edit').hidden = true;
@@ -495,11 +495,30 @@ $('btn-edit').addEventListener('click', () => setEditing(!editing));
 $('btn-dim').addEventListener('click', toggleDims);
 $('btn-here').addEventListener('click', () => finishMeasure(true));
 $('btn-mcancel').addEventListener('click', () => finishMeasure(false));
+// Scale model: two fingers on the screen make it larger or smaller (it stays centred where it was placed, standing on the floor).
+function miniMsg(s) { msg(`축소 모형 배치 완료 (축척 약 <b>1:${s >= 1 ? (1 / s).toFixed(1) : Math.round(1 / s)}</b>).<br><small>두 손가락을 벌리거나 오므리면 크기가 바뀝니다.</small>`); }
+function setMiniZoom(z) {
+  if (mode !== 'mini' || taps.length !== 2 || !pivot.visible) return;
+  miniZoom = Math.min(20, Math.max(0.1, z)); miniMsg(computePlacement().scale);
+}
+const pinchPts = new Map(); let pinch0 = null, pinched = false;
+$('tapcatch').addEventListener('pointerdown', e => {
+  if (!pinchPts.size) pinched = false;
+  pinchPts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinchPts.size === 2) { const [a, b] = [...pinchPts.values()]; pinch0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z: miniZoom }; pinched = true; }
+});
+$('tapcatch').addEventListener('pointermove', e => {
+  if (!pinchPts.has(e.pointerId)) return;
+  pinchPts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinchPts.size === 2 && pinch0) { const [a, b] = [...pinchPts.values()]; try { setMiniZoom(pinch0.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch0.d); } catch (err) { showError(err); } }
+});
+for (const t of ['pointerup', 'pointercancel']) $('tapcatch').addEventListener(t, e => { pinchPts.delete(e.pointerId); if (pinchPts.size < 2) pinch0 = null; }, true);
 // In edit mode a screen tap selects the point / pipe / part under the finger (or confirms a floor measurement).
 $('tapcatch').addEventListener('pointerup', e => {
   try {
     if (measuring) return finishMeasure(true);
-    if (!editing) return dimPick(e.clientX, e.clientY);
+    if (pinched) return;   // the end of a two-finger pinch is not a tap
+    if (!editing) { if (dimOn) dimPick(e.clientX, e.clientY); return; }
     ed.pick(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, e.clientX, e.clientY, innerWidth, innerHeight);
   } catch (err) { showError(err); }
 });
@@ -661,7 +680,7 @@ $('btn-sim').addEventListener('click', startSim);
 window.__ar = {
   ed, get editing() { return editing; }, finishMeasure, camera, get hit() { return hit; },
   get taps() { return taps; }, get refs() { return refs; }, get box() { return box; }, get line() { return line; }, get mk() { return mk; },
-  pivot, place, THREE, toggleDims, dimPick, get dimList() { return dimList; }, get dimSel() { return dimSel; }, get draftAsm() { return draftAsm; }, setTaps: (a, b) => { taps = [a, b]; place(); },
+  pivot, place, THREE, toggleDims, dimPick, setMiniZoom, get miniZoom() { return miniZoom; }, get dimList() { return dimList; }, get dimSel() { return dimSel; }, get draftAsm() { return draftAsm; }, setTaps: (a, b) => { taps = [a, b]; place(); },
   // feeds a marker detection (floor position x/z in meters, arrow angle in degrees) as if the camera saw it
   simMarker: async (id, x, z, deg) => {
     const r = deg * Math.PI / 180;
