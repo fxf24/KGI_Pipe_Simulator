@@ -26,7 +26,7 @@
   <label><input type="checkbox" id="t-draft" checked> AI 초안 주배관 3″·2½″ (파랑)</label>
   <label><input type="checkbox" id="t-sb" checked> AI 초안 소구경 2″ 이하 (청록)</label>
   <label><input type="checkbox" id="t-spec" checked> AI 초안 밸브 (실제 STEP 밸브 형상, 진회색)</label>
-  <label><input type="checkbox" id="t-dim"> 치수 (배관을 누르면 그 구간 길이 mm)</label>
+  <label><input type="checkbox" id="t-dim"> 치수 (배관을 누르면 mm) <select id="dim-kind" style="font:inherit"><option value="cc">교점 치수 (도면 기준)</option><option value="pipe">직관 치수 (실제 파이프)</option></select></label>
   <label><input type="checkbox" id="t-real"> 실제 PSV·PRV 위치 (노랑 링) + 차이 선</label>
   <label><input type="checkbox" id="t-ck" checked> 시공 불가 지점 (빨강, 왼쪽 목록 클릭 시 이동)</label>
   <a href="iso.html" target="_blank">📄 AI 초안 아이소 도면</a> <a href="../ar.html?line=pid-ai-draft">📱 AR로 보기</a> <a href="index.html?view=draft" id="l-draft">🧪 AI 초안만 보기</a><a href="index.html" id="l-cmp" hidden>↔ 실물 배관과 비교</a> <a href="../index.html">← 모델 목록</a>
@@ -217,7 +217,40 @@ addEventListener('resize', resize); resize();
 const dims = []; let dimSel = null, dimDirty = true;
 for (const s of m.segments) { const a = m.nodes.find(n => n.id === s.a), b = m.nodes.find(n => n.id === s.b); if (!a || !b) continue;
   const L = Math.round(Math.hypot(...a.p.map((v, i) => v - b.p[i]))); if (L < 10) continue;
-  const pa = P(a.p), pb = P(b.p); dims.push({ L, A: new THREE.Vector3(pa.x, pa.y, pa.z), B: new THREE.Vector3(pb.x, pb.y, pb.z), main: MAIN.includes(s.size) }); }
+  const pa = P(a.p), pb = P(b.p); dims.push({ s, L, A: new THREE.Vector3(pa.x, pa.y, pa.z), B: new THREE.Vector3(pb.x, pb.y, pb.z), main: MAIN.includes(s.size) }); }
+// "직관 치수": the straight pipe piece under the click, end to end, i.e. what is left of the pipe between fittings and in-line items.
+// A piece runs on through branch points (olets) and plain joints, and ends at an elbow (centre to end taken off), an equal tee,
+// a branch start (half the header OD), a nozzle, or the face of an in-line item (valve, reducer, strainer ... lengths from the routes).
+// Weld gaps and socket depths are not taken off.
+const dimItems = []; for (const r of routes) for (const x of r.placed) if (x.type !== 'gap' && x.len) dimItems.push({ c: pointAt(r.poly, x.s), h: x.len / 2 });
+const dN = new Map(m.nodes.map(n => [n.id, n])), dSegs = id => m.segments.filter(s => s.a === id || s.b === id);
+const dSub = (a, b) => a.map((v, i) => v - b[i]), dLen = a => Math.hypot(...a), dDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const dAway = (s, id) => { const d = dSub(dN.get(s.a === id ? s.b : s.a).p, dN.get(id).p), L = dLen(d) || 1; return d.map(v => v / L); };
+// the pipe of segment s at its end node id: { go: next segment } = the same pipe carries on, { cut: mm } = it ends there, cut mm short of the node
+const dEnd = (s, id) => {
+  const others = dSegs(id).filter(x => x !== s); if (!others.length) return { cut: 0 };
+  const d = dAway(s, id), thru = others.find(x => dDot(dAway(x, id), d) < -0.999);
+  if (others.length === 1) { const x = others[0];
+    if (thru) return x.size === s.size ? { go: x } : { cut: 0 };   // size change: the reducer is taken off as an in-line item
+    return { cut: (R90[s.size] || 0) * Math.tan(Math.acos(Math.max(-1, Math.min(1, -dDot(dAway(x, id), d)))) / 2) }; }   // elbow
+  if (thru) return thru.size !== s.size ? { cut: 0 } : others.some(x => x !== thru && x.size === s.size) ? { cut: TEEC[s.size] || 0 } : { go: thru };
+  const hdr = others.find(x => others.some(y => y !== x && dDot(dAway(x, id), dAway(y, id)) < -0.999)) || others[0];   // s is the branch
+  return { cut: hdr.size === s.size ? (TEEC[s.size] || 0) : (SIZES[hdr.size] ? SIZES[hdr.size].od / 2 : 0) };
+};
+const pipePiece = (s0, frac) => {
+  const walk = id0 => { let s = s0, id = id0; const seen = new Set([s0]); for (;;) { const e = dEnd(s, id); if (!e.go || seen.has(e.go)) return { id, cut: e.cut || 0 }; seen.add(e.go); s = e.go; id = s.a === id ? s.b : s.a; } };
+  const ea = walk(s0.a), eb = walk(s0.b), P0 = dN.get(ea.id).p, P1 = dN.get(eb.id).p, T = dLen(dSub(P1, P0)), u = dSub(P1, P0).map(v => v / (T || 1));
+  let free = [[ea.cut, T - eb.cut]];
+  for (const it of dimItems) { const w = dSub(it.c, P0), t = dDot(w, u); if (t < -it.h || t > T + it.h || dLen(dSub(w, u.map(v => v * t))) > 15) continue;
+    const lo = t - it.h, hi = t + it.h; free = free.flatMap(([x, y]) => (hi <= x || lo >= y) ? [[x, y]] : [[x, lo], [hi, y]].filter(([p, q]) => q > p)); }
+  free = free.filter(([x, y]) => y - x > 1); if (!free.length) return null;
+  const A0 = dN.get(s0.a).p, B0 = dN.get(s0.b).p, tc = dDot(dSub(A0.map((v, i) => v + (B0[i] - v) * frac), P0), u);
+  const [x, y] = free.reduce((best, f) => { const dist = q => (tc < q[0] ? q[0] - tc : tc > q[1] ? tc - q[1] : 0); return dist(f) < dist(best) ? f : best; });
+  const at = t => { const p = P(P0.map((v, i) => v + u[i] * t)); return new THREE.Vector3(p.x, p.y, p.z); };
+  return { A: at(x), B: at(y), L: Math.round(y - x), main: MAIN.includes(s0.size), text: '직관 ' + Math.round(y - x) };
+};
+const dimKind = () => document.getElementById('dim-kind').value;
+window.__pipePiece = id => { const s = m.segments.find(q => q.id === id), p = s && pipePiece(s, 0.5); return p && p.L; };
 const dimSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); dimSvg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;display:none'; view.appendChild(dimSvg);
 dimSvg.innerHTML = '<path fill="none" stroke="#c8102e" stroke-width="1.5"/><rect rx="3" fill="#fff" stroke="#c8102e" stroke-width="1.2"/><text font-size="13" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#111" font-family="system-ui, sans-serif"></text>';
 const [dimPath, dimRect, dimText] = dimSvg.children;
@@ -237,7 +270,7 @@ const dimLinePath = (a, b, text) => {
 const updateDims = () => { dimDirty = false;
   const d = dimSel, show = !!d && on('t-dim') && on(d.main ? 't-draft' : 't-sb'), px = dimPx(), a = show && px(d.A), b = show && px(d.B);
   const ok = show && Math.abs(a[2]) <= 1 && Math.abs(b[2]) <= 1; selLine.visible = show; dimSvg.style.display = ok ? '' : 'none'; if (!ok) return;
-  const g = dimLinePath(a, b, String(d.L)); dimPath.setAttribute('d', g.d); dimText.textContent = d.L; dimText.setAttribute('x', g.x); dimText.setAttribute('y', g.y);
+  const g = dimLinePath(a, b, d.text || String(d.L)); dimPath.setAttribute('d', g.d); dimText.textContent = d.text || d.L; dimText.setAttribute('x', g.x); dimText.setAttribute('y', g.y);
   for (const [k, v] of [['x', g.x - g.w / 2], ['y', g.y - 10], ['width', g.w], ['height', 20]]) dimRect.setAttribute(k, v);
 };
 { let down = null;   // picked on screen: the piece whose centre line passes within 10 px of the click (thin pipes are hard to hit exactly); empty space clears
@@ -246,8 +279,9 @@ const updateDims = () => { dimDirty = false;
     const r = renderer.domElement.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, px = dimPx();
     let best = null; for (const d of dims) { if (!on(d.main ? 't-draft' : 't-sb')) continue; const a = px(d.A), b = px(d.B); if (Math.abs(a[2]) > 1 || Math.abs(b[2]) > 1) continue;
       const ux = b[0] - a[0], uy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / (ux * ux + uy * uy || 1))), dist = Math.hypot(x - a[0] - ux * t, y - a[1] - uy * t), z = a[2] + (b[2] - a[2]) * t;
-      if (dist < 10 && (!best || dist < best.dist - 3 || (dist < best.dist + 3 && z < best.z))) best = { dist, z, d }; }
-    setSel(best ? best.d : null); }); }
+      if (dist < 10 && (!best || dist < best.dist - 3 || (dist < best.dist + 3 && z < best.z))) best = { dist, z, d, t }; }
+    setSel(!best ? null : dimKind() === 'pipe' ? pipePiece(best.d.s, best.t) : best.d); }); }
+document.getElementById('dim-kind').addEventListener('change', () => setSel(null));
 controls.addEventListener('change', () => { dimDirty = true; }); addEventListener('resize', () => { dimDirty = true; });
 document.getElementById('legend').addEventListener('change', () => { dimDirty = true; });
 renderer.setAnimationLoop(() => { renderer.render(scene, camera); if (dimDirty) updateDims(); });
