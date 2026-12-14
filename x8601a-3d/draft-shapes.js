@@ -37,7 +37,7 @@ function plainShape(kind, size, len) {
 // model used only for drawing: the size-change node moves to the large end of the reducer (a nozzle reducer gets a short piece
 // of the nozzle size), and a cone is drawn over the reducer length.
 const md = { ...m, nodes: m.nodes.map(n => ({ ...n, p: [...n.p] })), segments: m.segments.map(s => ({ ...s })), parts: m.parts.map(p => ({ ...p })) };
-const cones = [];
+const cones = [], redDone = new Set();
 {
   const nd = id => md.nodes.find(n => n.id === id), v3 = (a, b) => a.map((x, i) => x - b[i]), ln = a => Math.hypot(...a);
   const sizeAtPoint = (rid, q) => { const s = md.segments.find(s => s.note === rid && (() => { const a = nd(s.a).p, b = nd(s.b).p; return Math.abs(ln(v3(q, a)) + ln(v3(b, q)) - ln(v3(b, a))) < 1.5; })()); return s ? s.size : null; };
@@ -45,13 +45,14 @@ const cones = [];
     for (const x of r.placed) { if (x.type !== 'reducer') continue; try {
       const h = x.len / 2, c = pointAt(r.poly, x.s), u = segDirAt(r.poly, x.s), pa = c.map((v, i) => v - u[i] * h), pb = c.map((v, i) => v + u[i] * h);
       const [s1, s2] = x.size.split('x'), sa0 = sizeAtPoint(r.id, c.map((v, i) => v - u[i] * (h + 5))), sb0 = sizeAtPoint(r.id, c.map((v, i) => v + u[i] * (h + 5)));
+      if (!sa0 && !sb0) continue;   // edited model: no pipe where the route put this reducer (found from the model below)
       let sa = sa0, sb = sb0;
       if (sa0 && sb0 && sa0 !== sb0) {   // in-line reducer: the model changes size at its centre -> move that node to the large end
         const n = md.nodes.find(n => ln(v3(n.p, c)) < 12 && md.segments.filter(s => s.a === n.id || s.b === n.id).length === 2); if (!n) continue;
         const big = SIZES[sa0].od > SIZES[sb0].od ? -1 : 1, mv = u.map(v => v * h * big);
         for (const s of md.segments) if (s.a === n.id) { const a = nd(s.a).p, b = nd(s.b).p, d = v3(b, a), L = ln(d), sh = mv.reduce((t, v, i) => t + v * d[i] / L, 0); for (const p of md.parts) if (p.seg === s.id) p.at -= sh; }
         { const dl = v3(n.p, c), al = dl.reduce((t, v, i) => t + v * u[i], 0); for (let i = 0; i < 3; i++) { const o = dl[i] - al * u[i]; pa[i] += o; pb[i] += o; } }   // model nodes are snapped to 10 mm: put the reducer on the model centre line
-        n.p = n.p.map((v, i) => v + mv[i]);
+        n.p = n.p.map((v, i) => v + mv[i]); redDone.add(n.id);
       } else {   // reducer at a nozzle: the line keeps its size, the nozzle side gets the other size
         const other = s1 === (sa0 || sb0) ? s2 : s1, atStart = x.s < total / 2, endP = atStart ? r.poly[0] : r.poly[r.poly.length - 1];
         const en = md.nodes.find(n => ln(v3(n.p, endP)) < 12), s = en && md.segments.find(s => s.note === r.id && (s.a === en.id || s.b === en.id)); if (!s) continue;
@@ -62,9 +63,9 @@ const cones = [];
         const onId = s.a === en.id ? s.b : s.a, nx = md.segments.filter(q => q !== s && (q.a === onId || q.b === onId));
         if (ln(v3(on, en.p)) < cut - 0.5 && nx.length === 1 && nx[0].size !== s.size) {
           const q = nx[0], mvd = cut - ln(v3(on, en.p)); if (q.a === onId) for (const p of md.parts) if (p.seg === q.id) p.at -= mvd;
-          nd(onId).p = far; for (let i = 0; i < 3; i++) { (atStart ? pa : pb)[i] = near[i]; (atStart ? pb : pa)[i] = far[i]; }
+          redDone.add(onId); nd(onId).p = far; for (let i = 0; i < 3; i++) { (atStart ? pa : pb)[i] = near[i]; (atStart ? pb : pa)[i] = far[i]; }
           cones.push({ pa, pb, sa: atStart ? s.size : q.size, sb: atStart ? q.size : s.size, ra: SIZES[atStart ? s.size : q.size].od / 2, rb: SIZES[atStart ? q.size : s.size].od / 2, main: MAIN.includes(s.size) || MAIN.includes(q.size), tag: `${r.id} ${x.size}` }); continue; }
-        const nn = { id: 'red' + cones.length + r.id, p: far }; md.nodes.push(nn);
+        const nn = { id: 'red' + cones.length + r.id, p: far }; md.nodes.push(nn); redDone.add(nn.id);
         for (let i = 0; i < 3; i++) { (atStart ? pa : pb)[i] = near[i]; (atStart ? pb : pa)[i] = far[i]; }
         if (s.a === en.id) { for (const p of md.parts) if (p.seg === s.id) p.at -= cut; md.segments.push({ ...s, id: s.id + 'r', a: en.id, b: nn.id, size: other }); s.a = nn.id; }
         else { md.segments.push({ ...s, id: s.id + 'r', a: nn.id, b: en.id, size: other }); s.b = nn.id; }
@@ -72,6 +73,23 @@ const cones = [];
       }
       cones.push({ pa, pb, sa, sb, ra: SIZES[sa].od / 2, rb: SIZES[sb].od / 2, main: MAIN.includes(sa) || MAIN.includes(sb), tag: `${r.id} ${x.size}` });
     } catch (e) { /* edited model: the pipe is no longer where the route put this reducer, so it is drawn as a plain step */ } } }
+}
+// Reducers the routes did not give (an edited model: the pipe was moved, or a new size change was drawn): every point where a
+// straight pipe changes size gets a reducer of the length used for that size pair, drawn like the in-line reducers above.
+{
+  const nd = id => md.nodes.find(n => n.id === id), v3 = (a, b) => a.map((x, i) => x - b[i]), ln = a => Math.hypot(...a);
+  const lenOf = {}; for (const r of routes) for (const x of r.placed) if (x.type === 'reducer') { const [a, b] = x.size.split('x'); lenOf[a + 'x' + b] = lenOf[b + 'x' + a] = x.len; }
+  for (const n of md.nodes) { if (redDone.has(n.id)) continue;
+    const ss = md.segments.filter(s => s.a === n.id || s.b === n.id); if (ss.length !== 2 || ss[0].size === ss[1].size || !SIZES[ss[0].size] || !SIZES[ss[1].size]) continue;
+    const [s1, s2] = ss, o1 = nd(s1.a === n.id ? s1.b : s1.a).p, o2 = nd(s2.a === n.id ? s2.b : s2.a).p, d1 = v3(n.p, o1), d2 = v3(o2, n.p), L1 = ln(d1), L2 = ln(d2);
+    const u = d1.map(v => v / L1); if (d2.reduce((t, v, i) => t + v * u[i], 0) / L2 < 0.999) continue;   // a bend, not a straight size change
+    const big = SIZES[s1.size].od > SIZES[s2.size].od, key = (big ? s1.size : s2.size) + 'x' + (big ? s2.size : s1.size), t = shared && shared.redT[key];
+    const len = lenOf[key] || (t && t.L) || 89, h = len / 2; if (L1 < h + 1 || L2 < h + 1) continue;
+    const c = [...n.p], pa = c.map((v, i) => v - u[i] * h), pb = c.map((v, i) => v + u[i] * h), mv = u.map(v => v * h * (big ? -1 : 1));
+    for (const s of ss) if (s.a === n.id) { const a = nd(s.a).p, b = nd(s.b).p, d = v3(b, a), L = ln(d), sh = mv.reduce((q, v, i) => q + v * d[i] / L, 0); for (const p of md.parts) if (p.seg === s.id) p.at -= sh; }
+    n.p = n.p.map((v, i) => v + mv[i]);
+    cones.push({ pa, pb, sa: s1.size, sb: s2.size, ra: SIZES[s1.size].od / 2, rb: SIZES[s2.size].od / 2, main: MAIN.includes(s1.size) || MAIN.includes(s2.size), tag: `model ${key}` });
+  }
 }
 const subModel = keep => { const segs = md.segments.filter(keep), ids = new Set(segs.map(s => s.id)); return { ...md, segments: segs, parts: md.parts.filter(p => (!p.seg || ids.has(p.seg)) && !KIND_DRAWN.has(p.kind || '')) }; };
 const paint = (g, color) => { const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.5 }); g.traverse(o => { if (o.isMesh) o.material = mat; }); return g; };
