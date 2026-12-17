@@ -4,13 +4,13 @@
   "confidence": "하",
   "bomPipeM": 35.1,
   "notes": [
-    "중간의 2800은 수직 상승으로 해석. BOP EL GL+9400은 상승 후(상단) 런 기준, 하단 런은 그보다 2800 낮음.",
-    "도면 치수가 작아 서포트·분기 순서는 추정. 2\" 분기관이 BOM 길이에 포함되어 메인 런보다 김."
+    "중간의 2900은 수직 상승으로 해석. BOP EL GL+9400은 상승 후(상단) 런 기준, 하단 런은 그보다 2900 낮음.",
+    "2026-12-17 원본 ISO를 확대해 다시 읽음: 하단 런은 3300+1300 세 쌍, 상승 2900. 서포트·분기 순서는 추정. 2\" 분기관이 BOM 길이에 포함되어 메인 런보다 김."
   ],
   "header": {
     "size": "2", "bop": 9400, "bopRun": "last", "valve": "gate",
     "segments": ["128 drain", "350 support", "3300 branch:IA-00017", "1300 support", "3300 branch:IA-00016",
-                 "1300 support", "1300 branch:IA-00015", "4400 support", "1700", "2800 rise",
+                 "1300 support", "3300 branch:IA-00015", "1300 support", "4400 support", "1700", "2900 rise",
                  "2700 support", "600 branch:IA-00014", "3500 branch:IA-00013", "300 support",
                  "3200 branch:IA-00012", "1200 support", "300 end"]
   }

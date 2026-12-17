@@ -4,15 +4,14 @@
   "confidence": "중",
   "bomPipeM": 32.7,
   "notes": [
-    "중간의 2800은 수직 상승으로 해석. BOP EL GL+9400은 상단 런 기준. 치수 합계가 BOM 32.7 m와 일치.",
+    "중간의 2900은 수직 상승으로 해석. BOP EL GL+9400은 상단 런 기준. 2026-12-17 원본 ISO를 확대해 다시 읽음: 하단 런의 2300이 4개, 상승 2900.",
     "2\" 분기 7개(CWS-00002~00008). 3/4\" 소켓올렛 2개는 드레인·벤트로 표현.",
     "서포트·분기 순서는 추정."
   ],
   "header": {
     "size": "6", "branchSize": "2", "bop": 9400, "bopRun": "last", "valve": "gate",
     "segments": ["200 drain", "150 vent", "200 support", "2100 branch:CWS-00008", "2000 branch:CWS-00007",
-                 "300 support", "2300 branch:CWS-00006", "2300 support", "2300 branch:CWS-00005",
-                 "4400 support", "1700", "2800 rise",
+                 "300 support", "2300 branch:CWS-00006", "2300 support", "2300 branch:CWS-00005", "2300 support", "4400 support", "1700", "2900 rise",
                  "2300 support", "400 branch:CWS-00004", "3100 branch:CWS-00003", "1300 support",
                  "2200 branch:CWS-00002", "2200 support", "500 end"]
   }
