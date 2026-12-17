@@ -1,7 +1,7 @@
 // three.js geometry for a pipe-model.js graph. Port of tools/GlbBuilder.cs (same shapes and materials),
 // output in meters, Y-up, site coordinates: x = E, y = EL, z = -N.
 import * as THREE from 'three';
-import { SIZES, node, seg, segsAt, other, segDir, pointOnSeg, dirAway, norm } from './pipe-model.js';
+import { SIZES, CLASS_SPEC, lineClass, node, seg, segsAt, other, segDir, pointOnSeg, dirAway, norm } from './pipe-model.js';
 
 const SEG = 32;
 // name -> [r, g, b (linear), metallic, roughness]
@@ -86,14 +86,26 @@ export class PipeGeometryBuilder {
     this.tube(m, pts, tans, r);
   }
   flange(c, axis, od, thick, bore) { this.solidCyl(this.M('flange'), P(c), D(axis), thick / 1000, od / 2000, bore / 2000); }
-  valve(c, axis, stemDir, pipeOd, length) {
+  // kind 'gate': rising-stem gate valve (bonnet, yoke, stem, handwheel); 'ball': ball valve with a lever along the pipe.
+  // 1-1/2" and up is a flanged body that sits between two flanges; smaller is a forged socket-weld body.
+  // Mirrors Valve in tools/GlbBuilder.cs. Heights and handwheel / lever sizes are typical values (VALVE_DIMS), not from a data sheet.
+  valve(c, axis, stemDir, pipeOd, length, kind) {
     const C = P(c), A = D(axis), S = D(stemDir), r = pipeOd / 2000, L = length / 1000;
-    this.solidCyl(this.M('valve'), C, A, L * 0.55, r * 1.9, 0);
-    this.solidCyl(this.M('valve'), vadd(C, S, r * 2.2), S, r * 4.4, r * 1.2, 0);
-    const stemLen = Math.max(0.06, r * 3);
-    this.solidCyl(this.M('steel'), vadd(C, S, r * 4.4 + stemLen / 2), S, stemLen, Math.max(0.004, r * 0.18), 0);
-    const wheelR = Math.max(0.05, r * 3.2);
-    this.solidCyl(this.M('handwheel'), vadd(C, S, r * 4.4 + stemLen), S, 0.012, wheelR, wheelR * 0.8);
+    const V = this.M('valve'), [h, w] = valveDims(pipeOd, kind).map(x => x / 1000);
+    if (pipeOd >= 48) { this.solidCyl(V, C, A, L, r * 1.15, 0); this.solidCyl(V, C, A, L * 0.5, r * 1.75, 0); }
+    else this.solidCyl(V, C, A, L, r * 1.7, 0);
+    if (kind === 'ball') {
+      this.solidCyl(V, vadd(C, S, h / 2), S, h, r * 0.7, 0);
+      this.solidCyl(this.M('handwheel'), vadd(vadd(C, S, h), A, w / 2 - r), A, w, Math.max(0.006, r * 0.22), 0);
+      return;
+    }
+    const hb = h * 0.42, hy = h * 0.8;
+    this.solidCyl(V, vadd(C, S, hb / 2), S, hb, r * 1.3, 0);                                   // bonnet
+    this.solidCyl(V, vadd(C, S, hb), S, Math.max(0.01, r * 0.4), r * 1.9, 0);                  // bonnet flange
+    this.solidCyl(V, vadd(C, S, (hb + hy) / 2), S, hy - hb, r * 0.75, 0);                      // yoke
+    this.solidCyl(this.M('steel'), vadd(C, S, (hy + h) / 2), S, h - hy, Math.max(0.004, r * 0.2), 0);   // stem
+    this.solidCyl(this.M('handwheel'), vadd(C, S, hy + 0.006), S, 0.012, w / 2, w / 2 * 0.8);
+    this.solidCyl(this.M('handwheel'), vadd(C, S, hy + 0.006), S, 0.012, w / 2 * 0.22, 0);     // hub
   }
   cap(c, axis, od) { this.solidCyl(this.M('flange'), P(c), D(axis), od / 1000 * 0.6, od / 2000 * 1.15, 0); }
   // Oriented box: center (mm), unit axes u, v, w ([E, N, EL]) and half sizes (mm).
@@ -143,19 +155,34 @@ export function chains(m) {
   return out;
 }
 
+// Typical valve outline by pipe OD (mm): [centre to top, handwheel diameter] for a gate valve (stem up),
+// [centre to lever, lever length] for a ball valve. Representative catalogue-style values, not from a maker's data sheet.
+const VALVE_DIMS = {
+  gate: [[21.3, 170, 100], [26.7, 190, 100], [33.4, 220, 125], [48.3, 340, 180], [60.3, 390, 200], [88.9, 500, 230],
+         [114.3, 610, 250], [168.3, 880, 350], [219.1, 1100, 400], [273.1, 1320, 450], [323.9, 1550, 500]],
+  ball: [[21.3, 65, 120], [26.7, 70, 130], [33.4, 85, 160], [48.3, 110, 200], [60.3, 125, 230], [88.9, 160, 350],
+         [114.3, 190, 450], [168.3, 260, 700], [219.1, 320, 900], [273.1, 380, 1000], [323.9, 440, 1100]],
+};
+export function valveDims(od, kind) {
+  let best = null;
+  for (const row of VALVE_DIMS[kind === 'ball' ? 'ball' : 'gate']) if (!best || Math.abs(row[0] - od) < Math.abs(best[0] - od)) best = row;
+  return [best[1], best[2]];
+}
+
 export function buildScene(m) {
   const b = new PipeGeometryBuilder();
   for (const c of chains(m)) {
     const S = SIZES[c.size];
     b.run(c.nodes.map(id => node(m, id).p), S.od, S.br);
   }
+  const kind = (CLASS_SPEC[lineClass(m)] || {}).ball ? 'ball' : 'gate';   // the line's piping class decides gate / ball
   for (const p of m.parts) {
     if (p.seg) {
       const s = seg(m, p.seg); if (!s) continue;
       const S = SIZES[s.size], d = segDir(m, s), at = pointOnSeg(m, s, p.at);
       if (p.type === 'valve') {
         const stem = p.stem || (Math.abs(d[2]) > 0.7 ? [0, 1, 0] : [0, 0, 1]);
-        b.valve(at, d, stem, S.od, S.vl);
+        b.valve(at, d, stem, S.od, S.vl, p.kind || kind);
       } else if (p.type === 'flange') b.flange(at, d, S.fl, S.ft, S.od - 6);
       else if (p.type === 'support') {
         const r = S.od / 2, w = Math.max(100, S.od + 40), sh = S.od > 100 ? 100 : 60;

@@ -29,6 +29,7 @@ function Build-Header($b, $h) {
     $S = $SIZES[$h.size]; if (-not $S) { throw "Unknown size '$($h.size)'" }
     $BS = $SIZES[$(if ($h.branchSize) { $h.branchSize } else { $h.size })]
     $T = $SIZES['3/4']
+    $kind = $(if ($h.valve -eq 'ball') { 'ball' } else { 'gate' })
     $r = $S.od / 2
     $E = D 1, 0, 0; $UP = D 0, 0, 1
     $segs = @($h.segments | ForEach-Object { $p = "$_".Trim() -split '\s+', 2; [pscustomobject]@{ len = [double]$p[0]; mark = $(if ($p.Count -gt 1) { $p[1] } else { '' }) } })
@@ -57,7 +58,7 @@ function Build-Header($b, $h) {
         if ($m -eq 'drain' -or $m -eq 'vent') {
             $sgn = $(if ($m -eq 'drain') { -1 } else { 1 })
             $b.Run((D ($cur + (Add3 $cur $UP ($sgn * 330)))), $T.od, $T.br)
-            $b.Valve((Add3 $cur $UP ($sgn * ($r + 120))), $UP, (D 0, 1, 0), $T.od, $T.vl)
+            $b.Valve((Add3 $cur $UP ($sgn * ($r + 120))), $UP, (D 0, 1, 0), $T.od, $T.vl, $kind)
             $b.Cap((Add3 $cur $UP ($sgn * 335)), (D 0, 0, $sgn), $T.od)
         } elseif ($m -eq 'support') {
             $supports += , $cur
@@ -72,7 +73,7 @@ function Build-Header($b, $h) {
             $len = $f1 - $cur[2] + 2 * $BS.ft + $BS.vl + 400
             $b.Run((D ($cur + (Add3 $cur $UP $len))), $BS.od, $BS.br)
             $b.Flange((D $cur[0], 0, ($f1 + $BS.ft / 2)), $UP, $BS.fl, $BS.ft, $BS.od - 6)
-            $b.Valve((D $cur[0], 0, ($f1 + $BS.ft + $BS.vl / 2)), $UP, (D 0, 1, 0), $BS.od, $BS.vl)
+            $b.Valve((D $cur[0], 0, ($f1 + $BS.ft + $BS.vl / 2)), $UP, (D 0, 1, 0), $BS.od, $BS.vl, $kind)
             $b.Flange((D $cur[0], 0, ($f1 + 1.5 * $BS.ft + $BS.vl)), $UP, $BS.fl, $BS.ft, $BS.od - 6)
         } elseif ($m -and $m -ne 'end') { throw "Unknown mark '$m'" }
     }
@@ -126,7 +127,7 @@ foreach ($f in $files) {
         switch ($c.type) {
             'run'    { $b.Run((D $c.points), $c.od, $c.bendRadius) }
             'flange' { $b.Flange((D $c.at), (D $c.axis), $c.od, $c.thick, $c.bore) }
-            'valve'  { $b.Valve((D $c.at), (D $c.axis), (D $c.stem), $c.pipeOd, $c.length) }
+            'valve'  { $b.Valve((D $c.at), (D $c.axis), (D $c.stem), $c.pipeOd, $c.length, $(if ($c.kind -eq 'ball') { 'ball' } else { 'gate' })) }
             'cap'    { $b.Cap((D $c.at), (D $c.axis), $c.od) }
             'box'    { $b.Box($c.material, (D $c.min), (D $c.max)) }
             default  { throw "Unknown component type '$($c.type)' in $f" }

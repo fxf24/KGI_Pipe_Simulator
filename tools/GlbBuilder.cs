@@ -134,16 +134,41 @@ public class GlbBuilder {
         SolidCyl(M("flange"), P(c), D(axis), thick / 1000.0, od / 2000.0, bore / 2000.0);
     }
 
-    // Gate valve: body along pipe axis, bonnet + stem + handwheel along stemDir.
-    public void Valve(double[] c, double[] axis, double[] stemDir, double pipeOd, double length) {
+    // Typical valve outline by pipe OD (mm): { od, centre to top, handwheel diameter } for a gate valve,
+    // { od, centre to lever, lever length } for a ball valve. Same table as VALVE_DIMS in pipe-geom.js; not from a data sheet.
+    static readonly double[][] GateDims = {
+        new[] { 21.3, 170.0, 100 }, new[] { 26.7, 190.0, 100 }, new[] { 33.4, 220.0, 125 }, new[] { 48.3, 340.0, 180 },
+        new[] { 60.3, 390.0, 200 }, new[] { 88.9, 500.0, 230 }, new[] { 114.3, 610.0, 250 }, new[] { 168.3, 880.0, 350 },
+        new[] { 219.1, 1100.0, 400 }, new[] { 273.1, 1320.0, 450 }, new[] { 323.9, 1550.0, 500 } };
+    static readonly double[][] BallDims = {
+        new[] { 21.3, 65.0, 120 }, new[] { 26.7, 70.0, 130 }, new[] { 33.4, 85.0, 160 }, new[] { 48.3, 110.0, 200 },
+        new[] { 60.3, 125.0, 230 }, new[] { 88.9, 160.0, 350 }, new[] { 114.3, 190.0, 450 }, new[] { 168.3, 260.0, 700 },
+        new[] { 219.1, 320.0, 900 }, new[] { 273.1, 380.0, 1000 }, new[] { 323.9, 440.0, 1100 } };
+
+    // kind "gate": rising-stem gate valve (bonnet, yoke, stem, handwheel); "ball": ball valve with a lever along the pipe.
+    // 1-1/2" and up is a flanged body that sits between two flanges; smaller is a forged socket-weld body. Mirrors valve() in pipe-geom.js.
+    public void Valve(double[] c, double[] axis, double[] stemDir, double pipeOd, double length, string kind) {
         V3 C = P(c), A = D(axis), S = D(stemDir);
         double r = pipeOd / 2000.0, L = length / 1000.0;
-        SolidCyl(M("valve"), C, A, L * 0.55, r * 1.9, 0);
-        SolidCyl(M("valve"), C + S * (r * 2.2), S, r * 4.4, r * 1.2, 0);
-        double stemLen = Math.Max(0.06, r * 3);
-        SolidCyl(M("steel"), C + S * (r * 4.4 + stemLen / 2), S, stemLen, Math.Max(0.004, r * 0.18), 0);
-        double wheelR = Math.Max(0.05, r * 3.2);
-        SolidCyl(M("handwheel"), C + S * (r * 4.4 + stemLen), S, 0.012, wheelR, wheelR * 0.8);
+        bool ball = kind == "ball";
+        double[] best = null;
+        foreach (var row in (ball ? BallDims : GateDims)) if (best == null || Math.Abs(row[0] - pipeOd) < Math.Abs(best[0] - pipeOd)) best = row;
+        double h = best[1] / 1000.0, w = best[2] / 1000.0;
+        var V = M("valve");
+        if (pipeOd >= 48) { SolidCyl(V, C, A, L, r * 1.15, 0); SolidCyl(V, C, A, L * 0.5, r * 1.75, 0); }
+        else SolidCyl(V, C, A, L, r * 1.7, 0);
+        if (ball) {
+            SolidCyl(V, C + S * (h / 2), S, h, r * 0.7, 0);
+            SolidCyl(M("handwheel"), C + S * h + A * (w / 2 - r), A, w, Math.Max(0.006, r * 0.22), 0);
+            return;
+        }
+        double hb = h * 0.42, hy = h * 0.8;
+        SolidCyl(V, C + S * (hb / 2), S, hb, r * 1.3, 0);
+        SolidCyl(V, C + S * hb, S, Math.Max(0.01, r * 0.4), r * 1.9, 0);
+        SolidCyl(V, C + S * ((hb + hy) / 2), S, hy - hb, r * 0.75, 0);
+        SolidCyl(M("steel"), C + S * ((hy + h) / 2), S, h - hy, Math.Max(0.004, r * 0.2), 0);
+        SolidCyl(M("handwheel"), C + S * (hy + 0.006), S, 0.012, w / 2, w / 2 * 0.8);
+        SolidCyl(M("handwheel"), C + S * (hy + 0.006), S, 0.012, w / 2 * 0.22, 0);
     }
 
     public void Cap(double[] c, double[] axis, double od) {
